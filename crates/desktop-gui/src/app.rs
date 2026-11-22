@@ -2,14 +2,15 @@ use common::{Command, JiggleConfig, JiggleMode};
 use crossbeam_channel::Receiver;
 use eframe::egui;
 
-use crate::serial_client::{ClientEvent, SerialClient};
+use crate::serial_client::{ClientEvent, DiscoveredPort, SerialClient};
 
 pub struct JigglerApp {
     client: SerialClient,
     event_rx: Option<Receiver<ClientEvent>>,
-    available_ports: Vec<String>,
+    available_ports: Vec<DiscoveredPort>,
     selected_port: String,
     connected_port: Option<String>,
+    device_verified: bool,
     manual_disconnect: bool,
     config: JiggleConfig,
     has_synced_initial_config: bool,
@@ -25,18 +26,34 @@ pub struct JigglerApp {
 impl Default for JigglerApp {
     fn default() -> Self {
         let ports = SerialClient::list_ports();
-        let selected = ports.first().cloned().unwrap_or_default();
+        let selected = ports
+            .iter()
+            .find(|p| p.is_jiggler)
+            .or_else(|| ports.first())
+            .map(|p| p.port_name.clone())
+            .unwrap_or_default();
         let (mut client, _) = SerialClient::new();
         let mut event_rx = None;
         let mut connected_port = None;
         let mut status_message = "Disconnected".into();
 
-        // Auto-connect on launch if an RP2040 USB serial device is detected
-        if !selected.is_empty() && (selected.contains("usbmodem") || selected.contains("ttyACM")) {
-            if let Ok(rx) = client.connect(&selected) {
-                event_rx = Some(rx);
-                connected_port = Some(selected.clone());
-                status_message = format!("Auto-connected to {}", selected);
+        // Auto-connect on launch if an RP2040 jiggler or USB serial device is detected
+        if !selected.is_empty() {
+            let is_candidate = ports
+                .iter()
+                .find(|p| p.port_name == selected)
+                .is_some_and(|p| {
+                    p.is_jiggler
+                        || p.port_name.contains("usbmodem")
+                        || p.port_name.contains("ttyACM")
+                });
+
+            if is_candidate {
+                if let Ok(rx) = client.connect(&selected) {
+                    event_rx = Some(rx);
+                    connected_port = Some(selected.clone());
+                    status_message = format!("Connecting to {}...", selected);
+                }
             }
         }
 
@@ -46,6 +63,7 @@ impl Default for JigglerApp {
             available_ports: ports,
             selected_port: selected,
             connected_port,
+            device_verified: false,
             manual_disconnect: false,
             config: JiggleConfig::default(),
             has_synced_initial_config: false,
@@ -67,10 +85,16 @@ impl eframe::App for JigglerApp {
                 match event {
                     ClientEvent::Connected(port) => {
                         self.connected_port = Some(port.clone());
-                        self.status_message = format!("Connected to {}", port);
+                        self.device_verified = false;
+                        self.status_message = format!("Connected to {}, verifying device...", port);
+                    }
+                    ClientEvent::HandshakeVerified(port) => {
+                        self.device_verified = true;
+                        self.status_message = format!("Verified RP2040 Mouse Jiggler on {}", port);
                     }
                     ClientEvent::Disconnected => {
                         self.connected_port = None;
+                        self.device_verified = false;
                         self.device_paused = false;
                         self.device_testing = false;
                         self.status_message = "Disconnected (waiting for device...)".into();
@@ -120,19 +144,39 @@ impl eframe::App for JigglerApp {
             ui.group(|ui| {
                 ui.horizontal(|ui| {
                     ui.label("Serial Port:");
+                    let current_display = self
+                        .available_ports
+                        .iter()
+                        .find(|p| p.port_name == self.selected_port)
+                        .map(|p| p.display_name.as_str())
+                        .unwrap_or(self.selected_port.as_str());
+
                     egui::ComboBox::from_label("")
-                        .selected_text(&self.selected_port)
+                        .selected_text(current_display)
                         .show_ui(ui, |ui| {
                             for port in &self.available_ports {
-                                ui.selectable_value(&mut self.selected_port, port.clone(), port);
+                                ui.selectable_value(
+                                    &mut self.selected_port,
+                                    port.port_name.clone(),
+                                    &port.display_name,
+                                );
                             }
                         });
 
                     if ui.button("Refresh").clicked() {
                         self.available_ports = SerialClient::list_ports();
-                        if !self.available_ports.contains(&self.selected_port) {
-                            self.selected_port =
-                                self.available_ports.first().cloned().unwrap_or_default();
+                        if !self
+                            .available_ports
+                            .iter()
+                            .any(|p| p.port_name == self.selected_port)
+                        {
+                            self.selected_port = self
+                                .available_ports
+                                .iter()
+                                .find(|p| p.is_jiggler)
+                                .or_else(|| self.available_ports.first())
+                                .map(|p| p.port_name.clone())
+                                .unwrap_or_default();
                         }
                     }
 
@@ -154,6 +198,7 @@ impl eframe::App for JigglerApp {
                         self.manual_disconnect = true;
                         self.client.disconnect();
                         self.connected_port = None;
+                        self.device_verified = false;
                         self.event_rx = None;
                         self.has_synced_initial_config = false;
                         self.status_message = "Disconnected".into();
@@ -303,10 +348,12 @@ impl eframe::App for JigglerApp {
                 ui.separator();
                 let state_str = if self.connected_port.is_none() {
                     "Disconnected (Auto-jiggling when plugged into USB)"
+                } else if !self.device_verified {
+                    "Connected (Verifying device identity...)"
                 } else if self.device_testing {
                     "TESTING SEQUENCE ACTIVE (10s)"
                 } else if self.device_paused {
-                    "PAUSED (Configuration session active)"
+                    "PAUSED (Configuration session active - Verified RP2040)"
                 } else {
                     "Active"
                 };
@@ -340,12 +387,20 @@ impl eframe::App for JigglerApp {
                 let _ = self.client.send_command(Command::GetStatus);
             } else if !self.manual_disconnect {
                 self.available_ports = SerialClient::list_ports();
-                if let Some(first_port) = self.available_ports.first().cloned() {
-                    if first_port.contains("usbmodem") || first_port.contains("ttyACM") {
-                        self.selected_port = first_port.clone();
-                        if let Ok(rx) = self.client.connect(&first_port) {
-                            self.event_rx = Some(rx);
-                        }
+                // Prioritize auto-connecting to a detected RP2040 Mouse Jiggler port
+                if let Some(target_port) = self
+                    .available_ports
+                    .iter()
+                    .find(|p| p.is_jiggler)
+                    .or_else(|| {
+                        self.available_ports.iter().find(|p| {
+                            p.port_name.contains("usbmodem") || p.port_name.contains("ttyACM")
+                        })
+                    })
+                {
+                    self.selected_port = target_port.port_name.clone();
+                    if let Ok(rx) = self.client.connect(&target_port.port_name) {
+                        self.event_rx = Some(rx);
                     }
                 }
             }

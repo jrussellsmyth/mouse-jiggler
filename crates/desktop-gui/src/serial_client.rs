@@ -1,15 +1,29 @@
 use anyhow::{bail, Result};
 use common::{Command, JiggleConfig, JiggleMode};
 use crossbeam_channel::{bounded, Receiver, Sender};
+use serialport::{SerialPortInfo, SerialPortType};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+pub const JIGGLER_VID: u16 = 0x16c0;
+pub const JIGGLER_PID: u16 = 0x27dd;
+pub const JIGGLER_SERIAL_NUM: &str = "WAVE-RP2040-001";
+pub const JIGGLER_PRODUCT_NAME: &str = "RP2040 Mouse Jiggler";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredPort {
+    pub port_name: String,
+    pub display_name: String,
+    pub is_jiggler: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum ClientEvent {
     Connected(String),
+    HandshakeVerified(String),
     Disconnected,
     StatusReceived {
         config: JiggleConfig,
@@ -41,28 +55,68 @@ impl SerialClient {
         )
     }
 
-    pub fn list_ports() -> Vec<String> {
-        let mut ports: Vec<String> = serialport::available_ports()
+    pub fn list_ports() -> Vec<DiscoveredPort> {
+        let raw_ports: Vec<SerialPortInfo> = serialport::available_ports()
             .unwrap_or_default()
             .into_iter()
-            .map(|p| p.port_name)
             // On macOS, exclude /dev/tty.* dial-in nodes in favor of /dev/cu.* call-out nodes
-            .filter(|name| !name.starts_with("/dev/tty."))
+            .filter(|p| !p.port_name.starts_with("/dev/tty."))
             .collect();
 
-        // Sort RP2040 / USB modem ports to the top
+        let mut ports: Vec<DiscoveredPort> = raw_ports
+            .into_iter()
+            .map(|p| {
+                let port_name = p.port_name;
+                let mut is_jiggler = false;
+                let mut display_name = port_name.clone();
+
+                if let SerialPortType::UsbPort(usb_info) = p.port_type {
+                    let matches_vid_pid =
+                        usb_info.vid == JIGGLER_VID && usb_info.pid == JIGGLER_PID;
+                    let matches_serial =
+                        usb_info.serial_number.as_deref() == Some(JIGGLER_SERIAL_NUM);
+                    let matches_product = usb_info
+                        .product
+                        .as_deref()
+                        .is_some_and(|p| p.contains(JIGGLER_PRODUCT_NAME));
+
+                    if matches_vid_pid || matches_serial || matches_product {
+                        is_jiggler = true;
+                        display_name = format!("RP2040 Mouse Jiggler ({})", port_name);
+                    } else if let Some(prod) = usb_info.product {
+                        display_name = format!("{} ({})", prod, port_name);
+                    } else if let Some(mfg) = usb_info.manufacturer {
+                        display_name = format!("{} ({})", mfg, port_name);
+                    } else {
+                        display_name = format!("USB Serial ({})", port_name);
+                    }
+                }
+
+                DiscoveredPort {
+                    port_name,
+                    display_name,
+                    is_jiggler,
+                }
+            })
+            .collect();
+
+        // Sort priority:
+        // 1. Matched RP2040 Mouse Jiggler devices
+        // 2. USB modem / ttyACM devices
+        // 3. Other serial devices, then alphabetically by port name
         ports.sort_by(|a, b| {
-            let a_score = if a.contains("usbmodem") || a.contains("ttyACM") {
-                0
-            } else {
-                1
+            let score = |p: &DiscoveredPort| {
+                if p.is_jiggler {
+                    0
+                } else if p.port_name.contains("usbmodem") || p.port_name.contains("ttyACM") {
+                    1
+                } else {
+                    2
+                }
             };
-            let b_score = if b.contains("usbmodem") || b.contains("ttyACM") {
-                0
-            } else {
-                1
-            };
-            a_score.cmp(&b_score).then_with(|| a.cmp(b))
+            score(a)
+                .cmp(&score(b))
+                .then_with(|| a.port_name.cmp(&b.port_name))
         });
 
         ports
@@ -110,6 +164,7 @@ impl SerialClient {
 
             let mut rx_buf = [0u8; 256];
             let mut line_acc = String::new();
+            let mut handshake_verified = false;
 
             'outer: while !stop.load(Ordering::Relaxed) {
                 // Drain and send outgoing commands
@@ -216,6 +271,12 @@ impl SerialClient {
                                     paused,
                                     testing,
                                 });
+
+                                if !handshake_verified {
+                                    handshake_verified = true;
+                                    let _ = event_tx
+                                        .send(ClientEvent::HandshakeVerified(port_path.clone()));
+                                }
                             }
                         }
                     }

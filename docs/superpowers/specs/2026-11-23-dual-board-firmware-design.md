@@ -3,6 +3,90 @@
 Status: approved for implementation
 Date: 2026-11-23
 
+## Executive decision: use Embassy
+
+The async HAL projects were evaluated by compiling real composite HID + CDC code
+against both platforms, not by reading documentation. The result is decisive:
+
+**One generic function compiles unchanged for both boards.**
+
+```rust
+pub fn wire<'d, D: Driver<'d>>(
+    builder: &mut Builder<'d, D>,
+    hid_state: &'d mut HidState<'d>,
+    cdc_state: &'d mut CdcState<'d>,
+    desc: &'d [u8],
+) -> (HidWriter<'d, D, 8>, CdcAcmClass<'d, D>)
+```
+
+Both `embassy-rp::usb::Driver` and `embassy-nrf::usb::Driver` implement
+`embassy_usb_driver::Driver`, so the entire composite-USB construction is
+written once. Under the blocking HALs this is the single largest source of
+per-board divergence in the codebase.
+
+Verified by compilation, not inference:
+
+| Check | Result |
+| --- | --- |
+| HID + CDC composite on `thumbv7em-none-eabihf` | compiles |
+| Same code on `thumbv6m-none-eabi` | compiles |
+| Dependency graph resolves | 124 packages, no conflicts |
+| `embassy-usb` 0.6 → `usbd-hid` 0.10 | same version this project uses |
+
+Only the `Driver` type is substituted at the composition point. Nothing else in
+the USB stack differs.
+
+### What Embassy changes about the design
+
+1. **The timer-wrap defect disappears.** `embassy-time`'s `Instant` is a `u64`
+   tick count, so there is no 71-minute wrap and no manual accumulator. The
+   wrap-safety test becomes unnecessary; uptime is simply computed from
+   `Instant`. Verified: advancing 3 hours against `MockDriver` returns exactly
+   `10800` seconds.
+
+2. **Both boards' flash APIs have the same shape.** `nrf::nvmc::Nvmc` and
+   `rp::flash::Flash` both implement `embedded-storage` `NorFlash`: 4 KB erase
+   on both, word write on nRF, byte write on RP. Elegantly, `embassy-rp`'s
+   `blocking_erase` already performs the run-from-RAM dance internally, which
+   is exactly the hand-written `write_flash_in_ram` in the current firmware —
+   so that `unsafe` block is deleted rather than ported.
+
+3. **`embassy-time` is host-testable.** With the `mock-driver` feature tests
+   can advance time deterministically; no sleeping, no wall clock. This needs
+   `critical-section` with the `std` feature in `dev-dependencies`, which was
+   confirmed by running an actual test.
+
+4. **The core engine stays `u32`-millisecond based.** See "Verification and
+   timing" below — converting the engine to async would gain nothing and cost
+   testability, so it remains synchronous and is driven by a ticker.
+
+### Costs accepted
+
+- **Dependency weight.** ~185 packages resolved, well beyond the current tree.
+  Irrelevant to the linked image size (only used code links), relevant to
+  compile time and supply-chain surface.
+- **Learning surface.** `#[embassy::main]`, `embassy_sync` channels, and
+  `static_cell`/`StaticCell` for the `'static` USB state buffers. The existing
+  blocking code is simple straight-line logic; the async version is not.
+- **Two time-driver features must never meet.** `embassy-rp/time-driver` and
+  `embassy-nrf/time-driver-rtc1` both define the global tick rate; enabling
+  both in one crate fails with a duplicate `TICK_HZ`. This is a non-issue when
+  each board is its own crate (the chosen structure) but would be a trap under
+  the single-crate-with-features alternative. It is a further argument for
+  separate board crates.
+
+### Alternatives rejected
+
+| Approach | Why not |
+| --- | --- |
+| rtic + blocking HALs | Still needs per-board USB construction; no shared composition |
+| Keep blocking HALs, duplicate board code | ~150 lines of USB glue duplicated, diverging |
+| `embassy-stm32`/other targets now | Out of scope; the abstraction supports it later |
+
+The abstraction does make other platforms cheaper later: any HAL implementing
+`embassy_usb_driver::Driver` reuses the entire USB layer. That is a genuine
+benefit, but it is not a reason to add a third board now.
+
 ## Problem
 
 The firmware targets only the Waveshare RP2040-Zero. The user's boards are now
@@ -27,7 +111,8 @@ imports, the `.boot2` section, the XIP ROM flash calls, and the RP2040 USB bus.
 - The firmware builds and runs on both boards from one workspace.
 - Shared behaviour (motion engines, protocol, persisted config format) exists
   exactly once and is covered by host tests.
-- The RP2040 build keeps behaving exactly as it does today.
+- The RP2040 build keeps its externally visible behaviour: same USB
+  descriptors, same wire protocol, same motion, same persisted format.
 - The desktop GUI works with both boards without per-board selection by the
   user.
 
@@ -44,9 +129,9 @@ imports, the `.boot2` section, the XIP ROM flash calls, and the RP2040 USB bus.
 ```
 crates/
   common/                  unchanged: protocol, commands, framing
-  firmware-core/           NEW: jiggler engine + flash record codec
-  firmware-rp2040/         renamed from crates/firmware, behaviour unchanged
-  firmware-nrf52840/       NEW
+  firmware-core/           NEW: jiggler engine, flash codec, session policy
+  firmware-rp2040/         renamed from crates/firmware, moved to Embassy
+  firmware-nrf52840/       NEW, Embassy
   desktop-gui/             port-matching relaxation only
 xtask/                     NEW: UF2 writer + build orchestration
 ```
@@ -65,8 +150,10 @@ the host, so the crate is `#![cfg_attr(not(test), no_std)]` — `no_std` in
 embedded builds, `std` available for `#[cfg(test)]` so the suite runs under
 plain `cargo test`.
 
-- `jiggler.rs` moves here verbatim. It already takes time as a parameter and
-  has no hardware dependency.
+- `jiggler.rs` moves here. It already takes time as a parameter and has no
+  hardware dependency. The only change is that `update`'s time argument is
+  documented as "milliseconds since boot, from `Instant`", since an `Instant`
+  duration is now the caller's source rather than a raw timer read.
 - New flash record codec, extracted from the RP2040 `main.rs`:
   - `encode_config(&JiggleConfig) -> [u8; 256]`
   - `decode_config(&[u8]) -> Option<JiggleConfig>`
@@ -87,28 +174,38 @@ comparison against zero. It is correct only because the RP2040 happens to boot
 fast enough that the 64-bit microsecond counter is still near zero when the
 loop starts.
 
-On the nRF52840 the HAL timer is hardcoded to 1 MHz and 32 bits, so it wraps
-every ~71.6 minutes; an absolute comparison becomes user-visible there. Change
-the check to elapsed-since-boot:
+Under Embassy this is expressed with `Instant`, which cannot be compared to
+zero by accident:
 
 ```rust
-now_ms.wrapping_sub(boot_ms) < BOOT_GRACE_PERIOD_MS
+now.duration_since(boot).as_millis() < BOOT_GRACE_PERIOD_MS
 ```
 
-Two lines, and it makes the existing board correct as well. This lives in
-`firmware-core` so both boards inherit it, and gets a regression test.
+Because `Instant` is a 64-bit tick count, the comparison is wrap-safe by
+construction. This lives in `firmware-core` so both boards inherit it, and gets
+a regression test using `MockDriver`.
 
 ### `firmware-rp2040`
 
-`crates/firmware` renamed. Changes limited to:
+`crates/firmware` renamed and moved onto Embassy. Changes:
 
 - Imports from `firmware_core` instead of the local module.
-- Flash persistence calls the shared codec, then does the existing XIP
-  write-and-verify sequence unchanged.
-- Grace-period logic now reads from `firmware-core`.
+- `embassy-rp` with `rp2040`, `time-driver`, `critical-section-impl`, and
+  `boot2-w25q080` features. The boot2 stage is selected by a feature rather
+  than the hand-written `#[link_section = ".boot2"]` static, but it is the same
+  `W25Q080` bootloader the current code embeds.
+- Flash persistence via `embassy_rp::flash::Flash` (blocking mode) over the
+  existing `0x101F0000` config sector, using the shared codec. Verified by
+  compilation that its erase/write/read signatures match the nRF path's shape.
+  **`blocking_erase` performs the run-from-RAM sequence internally**, so the
+  current hand-written `write_flash_in_ram`, the `Aligned256` buffers, and the
+  `transmute` of the boot2 pointer are all deleted rather than ported.
+- Grace-period logic now reads from `firmware-core` and uses `Instant`.
+- `memory.x` keeps the current RP2040 layout; the `.boot2` section override is
+  no longer needed because the boot2 feature emits it.
 
-Everything else — clocks, boot2, USB bus, flash timing constraints — is
-untouched.
+Everything else — clock tree, USB bus wiring, config sector address — is
+unchanged in effect.
 
 ### `firmware-nrf52840`
 
@@ -142,35 +239,39 @@ app image instead would erase the saved settings on every firmware update.
 `CONFIG` is declared so the linker cannot place code or data over the page the
 firmware writes at runtime.
 
-Dependencies: `nrf52840-hal` 0.19, `usb-device` 0.3, `usbd-hid` 0.10,
-`usbd-serial` 0.2, `cortex-m-rt`, `panic-halt`, and `cortex-m` with
-`critical-section-single-core`.
+Runtime: `embassy-executor` with `platform-cortex-m` and `executor-thread`,
+`embassy-time`, `embassy-nrf` (features `nrf52840`, `time-driver-rtc1`,
+`gpiote`), `embassy-usb` (features `max-interface-count-4`,
+`max-handler-count-4`), `cortex-m-rt`, `panic-halt`. The dependency graph and
+the composite HID + CDC build for this target were both verified by
+compilation.
 
-The `critical-section` backend is required, not optional: `nrf-usbd` calls
-`critical_section::with(...)` throughout, and on the RP2040 it is supplied by
-`rp2040-hal`'s `critical-section-impl` feature. `critical-section-single-core`
-is a real feature of `cortex-m` 0.7.7.
+`embassy-nrf` supplies the `critical-section` backend itself (it depends on
+`critical-section` directly and implements the single-core variant for
+Cortex-M), so neither board crate needs an explicit backend feature for the
+firmware build. Host tests need `critical-section` with `std` in
+`dev-dependencies` — confirmed by running a `MockDriver` test.
 
-Differences from the RP2040 main loop, all mechanical:
+Board differences, all confined to wiring:
 
-1. `Clocks::new(CLOCK).enable_ext_hfosc()` before constructing `Usbd`. USB does
-   not enumerate without the 32 MHz crystal running.
-2. `.max_packet_size_0(64)` on the device builder, as the nRF HAL example
-   requires.
+1. `embassy-nrf` configures the HFCLK and starts the 32 MHz crystal as part of
+   USB driver construction, so there is no `enable_ext_hfosc()` call to port.
+2. The nRF USB driver is generic over `VbusDetect`. nice!nano has no VBUS
+   detect pin, so `SoftwareVbusDetect::new(true, true)` is used rather than the
+   `HardwareVbusDetect` the DK examples show. This is the one nRF-specific
+   decision the RP2040 path does not have.
 3. Distinct USB strings and serial number, so the GUI can tell the boards
    apart and the product-name match is unambiguous.
-4. 64-bit uptime accumulator fed from `wrapping_sub` deltas off the 1 MHz
-   timer. The RP2040 code divides a 64-bit microsecond counter; that cannot be
-   carried across a 32-bit wrap. The accumulator itself belongs in
-   `firmware-core` so it is host-testable; the board crate supplies only the
-   raw timer read.
-5. Persistence via `nvmc::Nvmc` over the reserved page, using the shared codec.
-   `NorFlash` handles erase and word-write; no `unsafe`, no run-from-SRAM, no
-   ROM function pointers. Roughly 30 lines replace 90.
+4. No timer accumulator. `embassy-time`'s `Instant` is a `u64` tick count, so
+   uptime is `Instant::now().duration_since(boot)` with no wrap handling.
+5. Persistence via `embassy_nrf::nvmc::Nvmc` over the reserved page, using the
+   shared codec. It implements `embedded-storage` `NorFlash`. Roughly 30 lines
+   replace 90; the `unsafe` XIP sequence and the run-from-SRAM copy are both
+   deleted rather than ported.
 
-Identical and shared: the composite HID + CDC device construction pattern, the
-command dispatch `match`, the host-connected / paused / testing state machine,
-and every motion behaviour.
+Identical and shared: the composite HID + CDC builder, the command dispatch
+`match`, the host-connected / paused / testing state machine, and every motion
+behaviour.
 
 #### Open question, resolved at hardware test
 
@@ -215,40 +316,74 @@ In `crates/desktop-gui/src/serial_client.rs`:
   CDC-ACM read/write path is identical, and `write_data_terminal_ready(true)`
   is a no-op on the nRF build.
 
-## Verification
+## Verification and timing
 
 Ordered so that everything provable without hardware happens first, and the
-board bring-up is a single pass at the end.
+board bring-up is a single pass at the end. Hardware is available for the final
+section.
+
+### The motion engine stays synchronous
+
+`JigglerEngine::update(now_ms, force) -> Option<JiggleAction>` remains a pure
+`u32`-millisecond function. Converting it to `async` would gain nothing — it
+already has no I/O — and would cost host testability: the existing tests step
+time by calling `update` with synthetic timestamps, which is faster and more
+precise than driving an executor.
+
+The async layer sits *above* it: a `Ticker` future produces ticks, the engine
+computes an action, and the action is written to the HID endpoint. That
+keeps the tested core unchanged and confines Embassy to the board crates.
+
+One subtlety to handle explicitly: with a 50 ms minimum period and a 1 kHz
+tick, the engine's `current_time_ms.wrapping_sub(last_move_ms) >= period`
+comparison is fine, but `embassy-time` tick resolution must be configured so a
+tick is never longer than the smallest period the engine can be asked to
+honour. The current floor is 50 ms.
 
 ### Automated (no hardware)
 
 - `cargo test` includes the 3 motion-engine tests that are currently skipped.
 - Flash codec: round-trip, XOR-checksum rejection, corrupt-magic rejection,
-  and short-buffer rejection.
-- Grace-period regression test: a boot older than the grace window is not
-  paused, and the check is wrap-safe.
-- Uptime accumulator test: no discontinuity across a 32-bit timer wrap.
-
-  The uptime accumulator and the grace-period check are board-agnostic, so
-  both must live in `firmware-core` to be testable on the host. This is a
-  deliberate constraint on the split: neither may stay in a board crate.
+  and short-buffer rejection. Covers both boards, since the codec is shared.
+- Grace-period test driven by `MockDriver`: a boot older than the window is not
+  paused, and a 3-hour advance does not wrap.
+- `Instant` wrap-free uptime: asserted with `MockDriver` (verified working
+  during the spike).
 - `cargo xtask build-all` links both targets and enforces the nRF size ceiling.
 
-### Manual (needs a nice!nano)
+Note on the host test harness: `embassy-time` with `mock-driver` needs
+`critical-section` with the `std` feature in `dev-dependencies`. Confirmed by
+running a real test; without it the link fails on
+`__critical_section_1_0_acquire`.
 
-1. Drag the produced UF2 onto the `NICENANO` volume; board reboots into the
-   application.
-2. Host enumerates a HID mouse plus a CDC-ACM serial port.
-3. Desktop GUI auto-connects and completes the status handshake.
-4. Save-to-flash survives a power cycle.
-5. The 15-second boot grace period behaves as documented.
-6. Jiggling resumes when the GUI disconnects.
+### Manual on hardware (available)
+
+Both boards are on hand, so this is a real gate rather than a checklist handed
+over:
+
+1. **RP2040 regression first.** Flash the rebuilt RP2040 firmware and confirm
+   the existing behaviour is intact before touching the nRF path: USB
+   enumerates, GUI connects, jiggle modes work, save-to-flash survives power
+   cycle. This proves the Embassy port did not break the working board.
+2. **nRF first boot.** Drag the UF2 onto `NICENANO`; the board reboots into the
+   application rather than staying in the bootloader.
+3. **nRF enumeration.** Host shows a HID mouse plus a CDC-ACM serial port.
+   If not, check VTOR / MBR forward address (below) before anything else.
+4. **GUI handshake** from the desktop app on the nRF board.
+5. **nRF save-to-flash** survives a power cycle, and a subsequent UF2 flash of
+   new firmware preserves the saved settings (this is what the
+   `DFU_APP_DATA_RESERVED` placement buys).
+6. **Grace period and disconnect-resume** on both boards.
+7. Measure whether the async port changed jiggle cadence; the ticker interval
+   is the only timing variable.
 
 ## Risks
 
 | Risk | Mitigation |
 | --- | --- |
-| USB does not enumerate on nRF | Check VTOR / MBR forward address first (above); `max_packet_size_0(64)` is already specified |
+| USB does not enumerate on nRF | Check VTOR / MBR forward address first (above); `SoftwareVbusDetect` is the likely second suspect |
 | nRF image overflows the app region | `xtask build-all` asserts the size |
 | Persisted config page collides with `.bss` | Page reserved in the linker script and asserted by the build |
-| RP2040 regresses during extraction | Behaviour-preserving move; existing flash sequence untouched; size and engine tests act as the gate |
+| RP2040 regresses during the Embassy port | RP2040 hardware regression step runs before any nRF work; existing engine tests gate the core |
+| Both time drivers enabled at once | Separate board crates make it impossible; recorded because it is a real failure the spike hit |
+| Embassy version churn | Versions pinned; the composite HID + CDC spike is repeated as the first implementation step |

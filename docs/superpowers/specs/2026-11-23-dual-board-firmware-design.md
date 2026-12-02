@@ -42,7 +42,9 @@ the USB stack differs.
    tick count, so there is no 71-minute wrap and no manual accumulator. The
    wrap-safety test becomes unnecessary; uptime is simply computed from
    `Instant`. Verified: advancing 3 hours against `MockDriver` returns exactly
-   `10800` seconds.
+   `10800` seconds. Do **not** pin `tick-hz-*` explicitly: `embassy-nrf`'s
+   `time-driver-rtc1` already fixes 32768 Hz and a second declaration is a
+   duplicate-`TICK_HZ` compile error.
 
 2. **Both boards' flash APIs have the same shape.** `nrf::nvmc::Nvmc` and
    `rp::flash::Flash` both implement `embedded-storage` `NorFlash`: 4 KB erase
@@ -59,6 +61,33 @@ the USB stack differs.
 4. **The core engine stays `u32`-millisecond based.** See "Verification and
    timing" below — converting the engine to async would gain nothing and cost
    testability, so it remains synchronous and is driven by a ticker.
+
+### USB identity
+
+| Board | VID | PID | Product string | Serial |
+| --- | --- | --- | --- | --- |
+| RP2040-Zero | `0x16c0` | `0x27dd` | `RP2040 Mouse Jiggler` | `WAVE-RP2040-001` |
+| nice!nano | `0x16c0` | `0x27e3` | `Mouse Jiggler` | `NANO-JIGGLE-001` |
+
+`0x16c0` is the V-USB hobbyist VID already in use; `0x27dd` is V-USB's assigned
+"CDC-ACM class devices" slot and the assigned range ends at `0x27e2`, so
+`0x27e3` is the next unassigned PID and adds no new ID claim. The GUI matches
+on VID **and** PID, so it must accept both pairs; product-name matching (a
+`"Mouse Jiggler"` substring) covers the rest.
+
+### Executor features are per-crate, not workspace-wide
+
+Cargo unions features across a dependency graph, and this bit twice:
+
+- `embassy-executor` must enable `executor-thread` (that is where the `main`
+  macro lives) for both boards.
+- `embassy-rp` must **not** enable its own `executor-thread`, because the HAL
+  defines its own `__pender`; enabling both is a duplicate-symbol link error.
+  The HAL's executor is then *not* used, so the plain
+  `#[embassy_executor::main]` form applies on RP2040.
+
+Declaring `executor-thread` in `[workspace.dependencies]` made every crate
+inherit it. Put it on the dependency that needs it, per crate.
 
 ### Costs accepted
 
@@ -246,16 +275,22 @@ Runtime: `embassy-executor` with `platform-cortex-m` and `executor-thread`,
 the composite HID + CDC build for this target were both verified by
 compilation.
 
-`embassy-nrf` supplies the `critical-section` backend itself (it depends on
-`critical-section` directly and implements the single-core variant for
-Cortex-M), so neither board crate needs an explicit backend feature for the
-firmware build. Host tests need `critical-section` with `std` in
-`dev-dependencies` — confirmed by running a `MockDriver` test.
+**`embassy-nrf` does NOT supply a `critical-section` backend.** It calls
+`critical_section::with` but leaves the implementation to the application: the
+link fails on `_critical_section_1_0_acquire` until `cortex-m` is pulled in
+with `critical-section-single-core`. (On RP2040, `embassy-rp`'s
+`critical-section-impl` feature covers it.) Host tests likewise need
+`critical-section` with `std` — confirmed by running a real test.
 
 Board differences, all confined to wiring:
 
-1. `embassy-nrf` configures the HFCLK and starts the 32 MHz crystal as part of
-   USB driver construction, so there is no `enable_ext_hfosc()` call to port.
+1. **The crystal must be started explicitly.** `embassy_nrf::init` defaults to
+   `HfclkSource::Internal` ("hobby nrf52 boards … without external XTALs"), and
+   USB needs the external 32 MHz crystal. Pass
+   `Config { hfclk_source: HfclkSource::ExternalXtal, ..Default::default() }`
+   to `embassy_nrf::init`, or start it by hand
+   (`pac::CLOCK.tasks_hfclkstart()`). Without this, USB never enumerates.
+   An earlier draft of this spec claimed Embassy handled it; that was wrong.
 2. The nRF USB driver is generic over `VbusDetect`. nice!nano has no VBUS
    detect pin, so `SoftwareVbusDetect::new(true, true)` is used rather than the
    `HardwareVbusDetect` the DK examples show. This is the one nRF-specific

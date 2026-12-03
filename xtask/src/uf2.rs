@@ -31,34 +31,34 @@ pub struct Segment {
 
 /// Emit UF2 blocks for `segments`, using `family_id` in every block header.
 ///
-/// Payloads are `PAYLOAD_LEN` bytes and each block's `targetAddr` is the
-/// absolute load address, so a segment starting at a 256-byte boundary maps
-/// one block per flash page.
+/// **Every block declares a payload of exactly `PAYLOAD_LEN`.** Adafruit's
+/// bootloader rejects the whole file unless every block matches
+/// `payloadSize == UF2_FIRMWARE_BYTES_PER_SECTOR` (256) — see its
+/// `is_uf2_block()` — and it does so silently: the drive simply never ejects
+/// and nothing is written. A short final block must therefore be padded to a
+/// full 256 bytes and still declare 256.
+///
+/// Emitting the real chunk length here was a real bug: the resulting UF2 has
+/// payload sizes of 256/76/32 and is rejected wholesale.
 pub fn emit(segments: &[Segment], family_id: u32) -> Vec<u8> {
-    // (address, payload length, payload) — the length must be the real chunk
-    // size, or a bootloader reads padding as data.
-    let mut blocks: Vec<(u32, u32, [u8; PAYLOAD_LEN])> = Vec::new();
+    let mut blocks: Vec<(u32, [u8; PAYLOAD_LEN])> = Vec::new();
     for segment in segments {
         for (index, chunk) in segment.bytes.chunks(PAYLOAD_LEN).enumerate() {
-            let mut payload = [0u8; PAYLOAD_LEN];
+            let mut payload = [0xFFu8; PAYLOAD_LEN];
             payload[..chunk.len()].copy_from_slice(chunk);
-            blocks.push((
-                segment.address + (index * PAYLOAD_LEN) as u32,
-                chunk.len() as u32,
-                payload,
-            ));
+            blocks.push((segment.address + (index * PAYLOAD_LEN) as u32, payload));
         }
     }
 
     let total = blocks.len() as u32;
     let mut out = Vec::with_capacity(blocks.len() * BLOCK_LEN);
-    for (number, (address, payload_len, payload)) in blocks.iter().enumerate() {
+    for (number, (address, payload)) in blocks.iter().enumerate() {
         let mut block = [0u8; BLOCK_LEN];
         write_word(&mut block, 0, MAGIC_START0);
         write_word(&mut block, 4, MAGIC_START1);
         write_word(&mut block, 8, FLAG_FAMILY_ID_PRESENT);
         write_word(&mut block, 12, *address);
-        write_word(&mut block, 16, *payload_len);
+        write_word(&mut block, 16, PAYLOAD_LEN as u32);
         write_word(&mut block, 20, number as u32);
         write_word(&mut block, 24, total);
         write_word(&mut block, 28, family_id);
@@ -104,20 +104,57 @@ mod tests {
 
         let second = &out[BLOCK_LEN..];
         assert_eq!(read(second, 12), 0x26100);
-        assert_eq!(read(second, 16), 44, "short final payload");
+        assert_eq!(
+            read(second, 16),
+            256,
+            "the bootloader requires exactly 256 on every block, so a short \
+             final payload is padded, not declared short"
+        );
         assert_eq!(read(second, 20), 1);
         assert_eq!(read(second, 24), 2);
     }
 
     #[test]
-    fn payload_is_copied_at_offset_32() {
+    fn payload_is_copied_at_offset_32_and_padded_with_erased_flash() {
         let segments = [Segment {
             address: 0,
             bytes: vec![1, 2, 3],
         }];
         let out = emit(&segments, NRF52840_FAMILY_ID);
         assert_eq!(&out[DATA_OFFSET..DATA_OFFSET + 3], &[1, 2, 3]);
-        assert_eq!(out[DATA_OFFSET + 3], 0, "zero padded");
+        assert_eq!(
+            out[DATA_OFFSET + 3],
+            0xFF,
+            "padding is erased-flash 0xFF, not zero: a 0x00 would program the \
+             byte to zero even though the segment does not occupy it"
+        );
+    }
+
+    /// The rule that matters, taken from Adafruit's `is_uf2_block()`.
+    #[test]
+    fn every_block_declares_exactly_256_payload_bytes() {
+        // Sizes chosen to produce a short final block under the old code.
+        for len in [1usize, 255, 256, 257, 300, 1000, 4096] {
+            let out = emit(
+                &[Segment {
+                    address: 0x26000,
+                    bytes: vec![0x5A; len],
+                }],
+                NRF52840_FAMILY_ID,
+            );
+            let blocks = out.len() / BLOCK_LEN;
+            assert_eq!(blocks, len.div_ceil(PAYLOAD_LEN));
+            for index in 0..blocks {
+                let block = &out[index * BLOCK_LEN..];
+                assert_eq!(
+                    read(block, 16),
+                    PAYLOAD_LEN as u32,
+                    "block {index} of a {len}-byte segment declares {} payload bytes; \
+                     the bootloader rejects the whole file unless every block is 256",
+                    read(block, 16)
+                );
+            }
+        }
     }
 
     #[test]

@@ -96,15 +96,17 @@ fn flash_nrf() -> Result<()> {
     xtask::check_fits(&image, xtask::NRF_APP_END)
         .map_err(|e| anyhow::anyhow!("refusing to convert an oversized image: {e}"))?;
 
-    // Flash only: a UF2 block whose address is in RAM would be rejected (or
-    // worse, written nowhere useful) by the bootloader.
-    let segments: Vec<Segment> = image
-        .flash_segments()
-        .map(|s| Segment {
-            address: s.address as u32,
-            bytes: s.bytes.clone(),
-        })
-        .collect();
+    // One contiguous, 256-aligned flash image. Separate segments are merged
+    // because sometimes they are not individually aligned (.data's load
+    // address follows .rodata), and Adafruit's bootloader rejects the whole
+    // file if any block address is not a multiple of 256.
+    let merged = image
+        .flash_image()
+        .context("the image has no flash segments; refusing to write an empty UF2")?;
+    let segments = [Segment {
+        address: merged.address as u32,
+        bytes: merged.bytes,
+    }];
     let uf2_bytes = uf2::emit(&segments, NRF52840_FAMILY_ID);
 
     let out = elf.with_extension("uf2");

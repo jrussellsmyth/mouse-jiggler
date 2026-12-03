@@ -127,7 +127,13 @@ fn flash_nrf() -> Result<()> {
         address: merged.address as u32,
         bytes: merged.bytes,
     }];
-    let uf2_bytes = uf2::emit(&segments, NRF52840_FAMILY_ID);
+    // Padded to the ghost volume's fixed size: a shorter file cannot be
+    // copied to the bootloader's drive at all (see NRF52840_GHOST_BLOCKS).
+    let uf2_bytes = uf2::emit_sized(
+        &segments,
+        NRF52840_FAMILY_ID,
+        Some(uf2::NRF52840_GHOST_BLOCKS),
+    );
 
     let out = elf.with_extension("uf2");
     std::fs::write(&out, &uf2_bytes).with_context(|| format!("writing {}", out.display()))?;

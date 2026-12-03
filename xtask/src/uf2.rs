@@ -11,6 +11,20 @@ pub const MAGIC_START1: u32 = 0x9E5D_5157;
 pub const MAGIC_END: u32 = 0x0AB1_6F30;
 pub const FLAG_FAMILY_ID_PRESENT: u32 = 0x0000_2000;
 
+/// Total number of 512-byte blocks the grade FAT exposes for `CURRENT.UF2`.
+///
+/// `USER_FLASH_END - USER_FLASH_START` is `0xEA000 - 0x26000 = 0xC4000` bytes,
+/// or 3136 blocks of 256 payload bytes (`ghostfat.c`: `UF2_SECTORS`, and
+/// `read_block` always reports `numBlocks = UF2_SECTORS`).
+///
+/// **A UF2 shorter than this cannot be copied to the drive.** The ghost FAT's
+/// directory entry advertises this fixed size, so a smaller file forces the
+/// host to truncate on close, which the generated FAT cannot do; macOS then
+/// fails the copy with ioErr -36 and nothing is flashed. Verified on hardware:
+/// a known-good vendor UF2 works at full size and fails when truncated to 28
+/// blocks, with no other byte changed.
+pub const NRF52840_GHOST_BLOCKS: u32 = 3136;
+
 /// `0xADA52840` — the nRF52840 application family ID Adafruit's bootloader
 /// accepts (`uf2cfg.h`).
 pub const NRF52840_FAMILY_ID: u32 = 0xADA5_2840;
@@ -41,6 +55,14 @@ pub struct Segment {
 /// Emitting the real chunk length here was a real bug: the resulting UF2 has
 /// payload sizes of 256/76/32 and is rejected wholesale.
 pub fn emit(segments: &[Segment], family_id: u32) -> Vec<u8> {
+    emit_sized(segments, family_id, None)
+}
+
+/// `emit`, padded to `total_blocks` when given.
+///
+/// A drag-and-drop UF2 for the Adafruit bootloader must use
+/// `Some(NRF52840_GHOST_BLOCKS)`; see that constant for why.
+pub fn emit_sized(segments: &[Segment], family_id: u32, total_blocks: Option<u32>) -> Vec<u8> {
     let mut blocks: Vec<(u32, [u8; PAYLOAD_LEN])> = Vec::new();
     for segment in segments {
         for (index, chunk) in segment.bytes.chunks(PAYLOAD_LEN).enumerate() {
@@ -48,6 +70,10 @@ pub fn emit(segments: &[Segment], family_id: u32) -> Vec<u8> {
             payload[..chunk.len()].copy_from_slice(chunk);
             blocks.push((segment.address + (index * PAYLOAD_LEN) as u32, payload));
         }
+    }
+
+    if let Some(total) = total_blocks {
+        pad_to_ghost_size(&mut blocks, total);
     }
 
     let total = blocks.len() as u32;
@@ -67,6 +93,23 @@ pub fn emit(segments: &[Segment], family_id: u32) -> Vec<u8> {
         out.extend_from_slice(&block);
     }
     out
+}
+
+/// Pad `blocks` out to `total` by appending erased-flash blocks whose
+/// addresses continue upward past the end of the image.
+///
+/// The padding lands in the bootloader's reserved app-data region
+/// (`0xEA000`+), which is never executed, so the extra blocks are harmless to
+/// boot and exist only to give the ghost volume the size it insists on.
+pub fn pad_to_ghost_size(blocks: &mut Vec<(u32, [u8; PAYLOAD_LEN])>, total: u32) {
+    let Some(&(last_address, _)) = blocks.last() else {
+        return;
+    };
+    let mut next = last_address + PAYLOAD_LEN as u32;
+    while (blocks.len() as u32) < total {
+        blocks.push((next, [0xFFu8; PAYLOAD_LEN]));
+        next = next.wrapping_add(PAYLOAD_LEN as u32);
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +198,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The rule that cost the most to find, and the one a test should have
+    /// had first: a UF2 smaller than the ghost volume cannot be copied to the
+    /// drive at all, because the host must truncate on close.
+    #[test]
+    fn a_ghost_sized_uf2_is_always_full_length() {
+        let segments = [Segment {
+            address: 0x26000,
+            bytes: vec![0xAA; 0x1000],
+        }];
+        let full = emit_sized(&segments, NRF52840_FAMILY_ID, Some(NRF52840_GHOST_BLOCKS));
+        assert_eq!(full.len() / BLOCK_LEN, NRF52840_GHOST_BLOCKS as usize);
+
+        // Every block still satisfies the bootloader predicate, padding
+        // included, and block numbers stay contiguous.
+        for index in 0..NRF52840_GHOST_BLOCKS as usize {
+            let block = &full[index * BLOCK_LEN..];
+            assert_eq!(read(block, 0), MAGIC_START0);
+            assert_eq!(read(block, 508), MAGIC_END);
+            assert_eq!(read(block, 16), PAYLOAD_LEN as u32);
+            assert_eq!(read(block, 20), index as u32);
+            assert_eq!(read(block, 24), NRF52840_GHOST_BLOCKS);
+            assert_eq!(read(block, 28), NRF52840_FAMILY_ID);
+            assert_eq!(read(block, 12) % 256, 0, "block {index} must be aligned");
+        }
+    }
+
+    #[test]
+    fn padding_continues_the_address_range_and_is_erased_flash() {
+        let segments = [Segment {
+            address: 0x26000,
+            bytes: vec![0x11; PAYLOAD_LEN * 2],
+        }];
+        let full = emit_sized(&segments, NRF52840_FAMILY_ID, Some(8));
+        let addresses: Vec<u32> = (0..8).map(|i| read(&full[i * BLOCK_LEN..], 12)).collect();
+        assert_eq!(
+            addresses,
+            vec![0x26000, 0x26100, 0x26200, 0x26300, 0x26400, 0x26500, 0x26600, 0x26700]
+        );
+        // Padding payload is 0xFF so it programmes nothing meaningful.
+        let pad = &full[3 * BLOCK_LEN + DATA_OFFSET..3 * BLOCK_LEN + DATA_OFFSET + PAYLOAD_LEN];
+        assert!(pad.iter().all(|&b| b == 0xFF));
+    }
+
+    #[test]
+    fn padding_never_truncates_a_larger_image() {
+        // More blocks than the ghost size must be left alone, not cut.
+        let segments = [Segment {
+            address: 0x26000,
+            bytes: vec![0u8; PAYLOAD_LEN * 10],
+        }];
+        let sized = emit_sized(&segments, NRF52840_FAMILY_ID, Some(4));
+        assert_eq!(sized.len() / BLOCK_LEN, 10);
     }
 
     #[test]

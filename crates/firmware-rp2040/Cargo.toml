@@ -17,6 +17,12 @@ embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-
 cortex-m.workspace = true
 cortex-m-rt.workspace = true
 panic-halt.workspace = true
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+heapless.workspace = true
+static_cell = "2"
+# Cortex-M0+ has no compare-and-swap, so portable-atomic needs the critical-section fallback.
+portable-atomic = { version = "1", features = ["critical-section"] }
 
 [lints]
 workspace = true

@@ -90,7 +90,7 @@ impl eframe::App for JigglerApp {
                     }
                     ClientEvent::HandshakeVerified(port) => {
                         self.device_verified = true;
-                        self.status_message = format!("Verified RP2040 Mouse Jiggler on {}", port);
+                        self.status_message = format!("Verified Mouse Jiggler on {}", port);
                     }
                     ClientEvent::Disconnected => {
                         self.connected_port = None;

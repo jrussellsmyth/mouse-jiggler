@@ -1164,6 +1164,7 @@ dependencies = [
  "embedded-storage",
  "firmware-core",
  "heapless 0.8.0",
+ "nrf52840-pac",
  "panic-halt",
  "static_cell",
  "usbd-hid",
@@ -1938,6 +1939,17 @@ checksum = "83531b9f1e19f493018da9b8b20359e4cedd6d1357553b1ac50f3fa27a0104fa"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
+]
+
+[[package]]
+name = "nrf52840-pac"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30713f36f1be02e5bc9abefa30eae4a1f943d810f199d4923d3ad062d1be1b3d"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "vcell",
 ]
 
 [[package]]

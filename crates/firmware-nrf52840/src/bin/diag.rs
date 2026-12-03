@@ -1,49 +1,95 @@
-//! Hardware diagnostic: does the application run, and does the 32 MHz crystal
-//! start?
+//! Hardware diagnostic, deliberately dependency-free.
 //!
-//! The nice!nano's blue LED is P0.15. The blink pattern tells the lead which
-//! half of the startup path works, without needing a debugger:
+//! Two questions the host cannot answer: does the application run at all, and
+//! if so, does `embassy_nrf::init` return?
 //!
-//! * fast blink (100 ms) forever — `embassy_nrf::init` returned, but the
-//!   crystal never signalled `hfclkstarted`, so USB cannot work.
-//! * slow blink (600 ms on / 600 ms off) — crystal started; the rest of the
-//!   startup path is the problem.
-//! * no blink at all — the application never ran (the bootloader did not jump
-//!   to it, or it crashed before `init`).
+//! `stage1` touches no HAL, no executor and no runtime — only the nRF GPIO
+//! registers — and blinks a pattern you can count. If it blinks, the
+//! bootloader did jump to our image, so any later failure is in the HAL path.
+//! If it does not blink, the problem is upstream of every line of our code.
+//!
+//! Pattern, repeating every 3 seconds: one long 800 ms flash, then two quick
+//! 120 ms blips. That is unmistakably not the bootloader's 100 ms or 300 ms
+//! blinking.
 #![cfg_attr(target_arch = "arm", no_std)]
 #![cfg_attr(target_arch = "arm", no_main)]
+// This binary exists to test one hypothesis about the boot handoff, and the
+// only way to touch GPIO without any HAL is a raw register write. Every unsafe
+// use is a documented nRF52840 GPIO register write.
+#![allow(unsafe_code)]
 
 #[cfg(not(target_arch = "arm"))]
 fn main() {
-    println!("diag is an on-target binary; build it for thumbv7em-none-eabihf");
+    println!("stage1 is an on-target binary; build for thumbv7em-none-eabihf");
 }
 
 #[cfg(target_arch = "arm")]
-use embassy_executor::Spawner;
-#[cfg(target_arch = "arm")]
-use embassy_nrf::config::{Config as NrfConfig, HfclkSource};
-#[cfg(target_arch = "arm")]
-use embassy_nrf::gpio::{Level, Output, OutputDrive};
-#[cfg(target_arch = "arm")]
 use panic_halt as _;
+// Pulls the nRF52840 device crate (and its `rt` feature's vector table) into
+// the link. The diag binary links no HAL, so nothing else would.
+#[cfg(target_arch = "arm")]
+use nrf52840_pac as _;
 
 #[cfg(target_arch = "arm")]
-#[embassy_executor::main]
-async fn arm_main(_spawner: Spawner) {
-    let mut config = NrfConfig::default();
-    config.hfclk_source = HfclkSource::ExternalXtal;
+mod gpio {
+    /// nRF52840 P0 register block.
+    const P0_BASE: usize = 0x5000_0000;
+    const OUTSET: usize = P0_BASE + 0x508;
+    const OUTCLR: usize = P0_BASE + 0x50C;
+    const DIRSET: usize = P0_BASE + 0x514;
+    /// `PIN_CNF[n]`; n = 15 for the nice!nano blue LED.
+    const PIN_CNF_15: usize = P0_BASE + 0x700 + 4 * 15;
 
-    // `init` waits for `events_hfclkstarted`; if the crystal is absent that
-    // wait never returns, which is exactly the "no blink" case we want to
-    // distinguish from a working start.
-    let peripherals = embassy_nrf::init(config);
+    fn write_reg(address: usize, value: u32) {
+        // SAFETY: these are the documented nRF52840 GPIO registers; writing a
+        // configured pin's OUT/DIR bits cannot violate memory safety.
+        unsafe {
+            core::ptr::write_volatile(address as *mut u32, value);
+        }
+    }
 
-    let mut led = Output::new(peripherals.P0_15, Level::Low, OutputDrive::Standard);
+    pub fn init() {
+        // Direction: output (bit 0), input disconnected, pull disabled,
+        // standard drive: 0b0000_0011 = DIR=output, INPUT=disconnect.
+        write_reg(PIN_CNF_15, 0b11);
+        write_reg(DIRSET, 1 << 15);
+        write_reg(OUTCLR, 1 << 15);
+    }
 
+    pub fn high() {
+        write_reg(OUTSET, 1 << 15);
+    }
+
+    pub fn low() {
+        write_reg(OUTCLR, 1 << 15);
+    }
+
+    /// Busy wait. The whole point is not to depend on a timer driver.
+    pub fn delay_ms(ms: u32) {
+        for _ in 0..ms {
+            for _ in 0..8_000 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "arm")]
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    gpio::init();
     loop {
-        led.set_high();
-        embassy_time::Timer::after_millis(600).await;
-        led.set_low();
-        embassy_time::Timer::after_millis(600).await;
+        gpio::high();
+        gpio::delay_ms(800);
+        gpio::low();
+        gpio::delay_ms(600);
+
+        for _ in 0..2 {
+            gpio::high();
+            gpio::delay_ms(120);
+            gpio::low();
+            gpio::delay_ms(180);
+        }
+        gpio::delay_ms(600);
     }
 }

@@ -9,6 +9,7 @@ common.workspace = true
 firmware-core.workspace = true
 
 [target.'cfg(target_arch = "arm")'.dependencies]
+nrf52840-pac = { version = "0.12", features = ["rt"] }
 embassy-executor.workspace = true
 embassy-time.workspace = true
 embassy-usb.workspace = true
@@ -29,6 +30,11 @@ workspace = true
 [[bin]]
 name = "diag"
 path = "src/bin/diag.rs"
+test = false
+bench = false
+# The diag binary links no HAL, so it must pull the device vector table in
+# itself: `nrf-pac`'s `rt` feature is what enables `cortex-m-rt/device`.
+required-features = []
 
 [[bin]]
 name = "firmware-nrf52840"

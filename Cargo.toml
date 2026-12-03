@@ -34,7 +34,10 @@ cortex-m-rt = "0.7"
 panic-halt = "0.2"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`, so one target can opt in with an explicit justification:
+# the hardware diagnostic must write nRF GPIO registers with no HAL. Every
+# shipped crate is still checked by the gate's `-D unsafe_code`.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

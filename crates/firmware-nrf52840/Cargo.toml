@@ -25,3 +25,11 @@ embedded-storage = "0.3"
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "diag"
+path = "src/bin/diag.rs"
+
+[[bin]]
+name = "firmware-nrf52840"
+path = "src/main.rs"

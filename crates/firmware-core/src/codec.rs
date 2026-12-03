@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(word(&bytes, 2), 3);
         assert_eq!(word(&bytes, 3), 250);
         assert_eq!(word(&bytes, 4), 200);
-        assert_eq!(bytes[40..], [0xFF; CONFIG_RECORD_LEN - 40]);
+        assert_eq!(bytes[USED_LEN..], [0xFF; CONFIG_RECORD_LEN - USED_LEN]);
     }
 
     #[test]

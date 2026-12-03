@@ -282,25 +282,16 @@ async fn serial_task(
 
 /// Write a complete protocol line to the CDC endpoint.
 ///
-/// `write_packet` rejects anything longer than `max_packet_size` (64 here) with
-/// `EndpointError::BufferOverflow`, and a STATUS line is ~132 bytes. Chunking is
-/// required, not an optimisation: a dropped status line leaves the desktop GUI
-/// believing the device is still testing, because it mirrors the `testing` flag
-/// from STATUS and disables the Test button while that flag is true. The
-/// RP2040 port hit this on hardware (`reports/W2-rp.md`) by writing the line in
-/// one call; this board uses the same 64-byte CDC packets, so the fix is
-/// copied rather than reinvented.
+/// The chunking rule lives in `firmware_core::framing` so it is covered by host
+/// tests; a `STATUS` line is ~132 bytes and `write_packet` rejects anything over
+/// the 64-byte packet size, which would otherwise leave the desktop GUI's Test
+/// button stuck (it mirrors `testing` from STATUS).
 #[cfg(target_arch = "arm")]
 async fn write_line(tx: &mut embassy_usb::class::cdc_acm::Sender<'static, UsbDriver>, line: &[u8]) {
-    for chunk in line.chunks(CDC_PACKET_LEN as usize) {
-        if tx.write_packet(chunk).await.is_err() {
+    for packet in firmware_core::framing::frame(line, CDC_PACKET_LEN as usize) {
+        if tx.write_packet(packet.bytes()).await.is_err() {
             return;
         }
-    }
-    // A transfer whose length is an exact multiple of the packet size is only
-    // delivered once a shorter packet follows.
-    if !line.is_empty() && line.len().is_multiple_of(CDC_PACKET_LEN as usize) {
-        let _ = tx.write_packet(&[]).await;
     }
 }
 

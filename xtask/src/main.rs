@@ -34,22 +34,38 @@ fn target_dir() -> Result<PathBuf> {
 }
 
 fn build(package: &str, target: &str) -> Result<PathBuf> {
+    build_bin(package, target, None)
+}
+
+/// Build one binary, or every binary of the package when `bin` is `None`.
+///
+/// `None` matters: `cargo build -p X` with an explicit `--bin` skips the
+/// package's other binaries, and a broken second binary once went unnoticed
+/// for that reason.
+fn build_bin(package: &str, target: &str, bin: Option<&str>) -> Result<PathBuf> {
+    let mut args = vec![
+        "build",
+        "--release",
+        "--locked",
+        "-p",
+        package,
+        "--target",
+        target,
+    ];
+    if let Some(bin) = bin {
+        args.extend(["--bin", bin]);
+    }
     let status = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "-p",
-            package,
-            "--target",
-            target,
-        ])
+        .args(&args)
         .status()
         .with_context(|| format!("running cargo build for {package}"))?;
     if !status.success() {
         bail!("building {package} for {target} failed");
     }
-    let elf = target_dir()?.join(target).join("release").join(package);
+    let elf = target_dir()?
+        .join(target)
+        .join("release")
+        .join(bin.unwrap_or(package));
     if !elf.exists() {
         bail!("expected an ELF at {}", elf.display());
     }
@@ -71,6 +87,10 @@ fn check_nrf_fits(elf: &Path) -> Result<()> {
 fn build_all() -> Result<()> {
     let rp = build("firmware-rp2040", RP_TARGET)?;
     let nrf = build("firmware-nrf52840", NRF_TARGET)?;
+    // The diagnostic is a second binary in the same package. `cargo build -p`
+    // without `--bin` builds both; naming the real bin alone concealed a
+    // link failure in the other one.
+    let _diag = build_bin("firmware-nrf52840", NRF_TARGET, Some("diag"))?;
     check_nrf_fits(&nrf)?;
     println!("rp2040: {}", rp.display());
     println!(

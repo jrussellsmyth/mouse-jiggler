@@ -25,10 +25,12 @@ fn main() {
 
 #[cfg(target_arch = "arm")]
 use panic_halt as _;
-// Pulls the nRF52840 device crate (and its `rt` feature's vector table) into
-// the link. The diag binary links no HAL, so nothing else would.
+// `embassy-nrf` supplies the interrupt vector table via its `rt` feature, the
+// same way the real firmware gets it. Linking the bare `nrf52840-pac` instead
+// generates a *second* full vector table and the two collide at link time —
+// that broke the real firmware build while this diagnostic was being added.
 #[cfg(target_arch = "arm")]
-use nrf52840_pac as _;
+use embassy_nrf as _;
 
 #[cfg(target_arch = "arm")]
 mod gpio {

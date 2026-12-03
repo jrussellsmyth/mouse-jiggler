@@ -9,7 +9,6 @@ common.workspace = true
 firmware-core.workspace = true
 
 [target.'cfg(target_arch = "arm")'.dependencies]
-nrf52840-pac = { version = "0.12", features = ["rt"] }
 embassy-executor.workspace = true
 embassy-time.workspace = true
 embassy-usb.workspace = true

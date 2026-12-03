@@ -1156,11 +1156,16 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
+ "embassy-futures",
  "embassy-nrf",
+ "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embedded-storage",
  "firmware-core",
+ "heapless 0.8.0",
  "panic-halt",
+ "static_cell",
  "usbd-hid",
 ]
 

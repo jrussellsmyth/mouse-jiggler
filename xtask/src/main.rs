@@ -18,19 +18,51 @@ fn main() -> Result<()> {
     }
 }
 
-/// Where cargo put the build artifacts.
-///
-/// `CARGO_MANIFEST_DIR` is `<workspace>/xtask`, so its parent is the workspace
-/// root; the fallback needs no error path because that layout is a Cargo
-/// invariant for a workspace member.
+/// Where cargo puts the build artifacts, respecting `CARGO_TARGET_DIR` and
+/// `.cargo/config.toml`'s `build.target-dir`.
 fn target_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
         return Ok(PathBuf::from(dir));
+    }
+    if let Ok(output) = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(text) = std::str::from_utf8(&output.stdout) {
+                if let Some(dir) = extract_json_string(text, "target_directory") {
+                    return Ok(PathBuf::from(dir));
+                }
+            }
+        }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("xtask is not a workspace member")?;
     Ok(root.join("target"))
+}
+
+fn extract_json_string(json: &str, key: &str) -> Option<String> {
+    let pattern = format!("\"{key}\":\"");
+    let start = json.find(&pattern)? + pattern.len();
+    let mut out = String::new();
+    let mut chars = json[start..].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            _ => out.push(c),
+        }
+    }
+    None
 }
 
 fn build(package: &str, target: &str) -> Result<PathBuf> {
@@ -123,6 +155,14 @@ fn flash_nrf() -> Result<()> {
     let merged = image
         .flash_image()
         .context("the image has no flash segments; refusing to write an empty UF2")?;
+    let padded_end =
+        merged.address + u64::from(uf2::NRF52840_GHOST_BLOCKS) * uf2::PAYLOAD_LEN as u64;
+    if padded_end > xtask::NRF_APP_END {
+        bail!(
+            "padded ghost UF2 would reach {padded_end:#x}, past {:#x} (DFU_APP_DATA_RESERVED)",
+            xtask::NRF_APP_END
+        );
+    }
     let segments = [Segment {
         address: merged.address as u32,
         bytes: merged.bytes,

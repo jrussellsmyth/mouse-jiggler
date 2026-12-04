@@ -159,6 +159,9 @@ async fn main(_spawner: Spawner) {
 
     let (cdc_tx, cdc_rx) = cdc.split();
 
+    static USB_HANDLER: StaticCell<UsbStateHandler> = StaticCell::new();
+    builder.handler(USB_HANDLER.init(UsbStateHandler));
+
     let mut usb = builder.build();
     let usb_fut = usb.run();
     let serial_fut = serial_task(cdc_tx, cdc_rx, &COMMANDS, &REPLIES);
@@ -216,13 +219,43 @@ static REPORTS: embassy_sync::channel::Channel<Mutex, HidOut, 8> =
     embassy_sync::channel::Channel::new();
 
 #[cfg(target_arch = "arm")]
+static USB_CONFIGURED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_arch = "arm")]
+struct UsbStateHandler;
+
+#[cfg(target_arch = "arm")]
+impl embassy_usb::Handler for UsbStateHandler {
+    fn enabled(&mut self, enabled: bool) {
+        if !enabled {
+            USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    fn reset(&mut self) {
+        USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn configured(&mut self, configured: bool) {
+        USB_CONFIGURED.store(configured, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn suspended(&mut self, suspended: bool) {
+        if suspended {
+            USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(target_arch = "arm")]
 async fn serial_task(
     mut tx: embassy_usb::class::cdc_acm::Sender<'static, UsbDriver>,
     mut rx: embassy_usb::class::cdc_acm::Receiver<'static, UsbDriver>,
     commands: &'static embassy_sync::channel::Channel<Mutex, Request, 8>,
     replies: &'static embassy_sync::channel::Channel<Mutex, Reply, 8>,
 ) {
-    let mut line: heapless::String<LINE_CAPACITY> = heapless::String::new();
+    let mut assembler: firmware_core::framing::LineAssembler<LINE_CAPACITY> =
+        firmware_core::framing::LineAssembler::new();
     let mut buf = [0u8; 64];
 
     // Wait for the USB host to enable the CDC ACM interface before reading;
@@ -233,18 +266,19 @@ async fn serial_task(
     loop {
         // Select between an inbound packet and an outbound reply so a reply is
         // never delayed behind a silent host.
-        let mut request: Option<Request> = None;
         let mut pending_reply: Option<Reply> = None;
 
         match embassy_futures::select::select(rx.read_packet(&mut buf), replies.receive()).await {
             embassy_futures::select::Either::First(Ok(len)) => {
-                let mut saw_line = false;
-                for &byte in &buf[..len] {
-                    if byte == b'\n' || byte == b'\r' {
-                        if !line.is_empty() {
-                            saw_line = true;
-                            match common::parse_command(&line) {
-                                Ok(command) => request = Some(Request::Command(command)),
+                let mut saw_event = false;
+                assembler.feed(&buf[..len], |event| {
+                    saw_event = true;
+                    match event {
+                        firmware_core::framing::LineEvent::Line(line) => {
+                            match common::parse_command(line) {
+                                Ok(command) => {
+                                    let _ = commands.try_send(Request::Command(command)).ok();
+                                }
                                 Err(error) => {
                                     let reply = Reply {
                                         text: common::serialize_response(&common::Response::Error(
@@ -254,27 +288,28 @@ async fn serial_task(
                                     let _ = replies.try_send(reply).ok();
                                 }
                             }
-                            line.clear();
                         }
-                    } else if line.push(byte as char).is_err() {
-                        // Overlong line: drop it rather than wedge.
-                        line.clear();
+                        firmware_core::framing::LineEvent::Overflow => {
+                            let reply = Reply {
+                                text: common::serialize_response(&common::Response::Error(
+                                    common::make_string("line too long"),
+                                )),
+                            };
+                            let _ = replies.try_send(reply).ok();
+                        }
                     }
-                }
-                if !saw_line && !line.is_empty() {
-                    request = Some(Request::PartialLine);
+                });
+                if !saw_event && assembler.has_partial() {
+                    let _ = commands.try_send(Request::PartialLine).ok();
                 }
             }
             embassy_futures::select::Either::First(Err(_)) => {
-                line.clear();
+                assembler.reset();
                 rx.wait_connection().await;
             }
             embassy_futures::select::Either::Second(reply) => pending_reply = Some(reply),
         }
 
-        if let Some(request) = request {
-            let _ = commands.try_send(request).ok();
-        }
         if let Some(reply) = pending_reply {
             write_line(&mut tx, reply.text.as_bytes()).await;
         }
@@ -346,7 +381,8 @@ async fn engine_task(
             }
         }
 
-        let should_jiggle = state.session.should_jiggle(now_ms);
+        let should_jiggle = USB_CONFIGURED.load(core::sync::atomic::Ordering::Relaxed)
+            && state.session.should_jiggle(now_ms);
         if should_jiggle && !state.was_jiggling {
             state.engine.on_jiggle_start(now_ms);
         }
@@ -373,7 +409,6 @@ async fn engine_task(
 impl Engine {
     fn status(&self, now_ms: u32) -> Reply {
         let uptime_secs = Instant::now().as_secs() as u32;
-        let _ = now_ms;
         Reply {
             text: common::serialize_response(&common::Response::Status {
                 config: *self.engine.config(),

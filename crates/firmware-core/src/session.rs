@@ -21,7 +21,8 @@ pub struct SessionPolicy {
     boot_ms: u32,
     host_connected: bool,
     last_contact_ms: u32,
-    test_until_ms: u32,
+    /// `(started_ms, duration_ms)` when a test window is active.
+    testing: Option<(u32, u32)>,
 }
 
 impl SessionPolicy {
@@ -30,7 +31,7 @@ impl SessionPolicy {
             boot_ms,
             host_connected: false,
             last_contact_ms: boot_ms,
-            test_until_ms: 0,
+            testing: None,
         }
     }
 
@@ -49,12 +50,14 @@ impl SessionPolicy {
     /// An explicit `RESUME`: drop both the host hold and any test window.
     pub fn on_resume(&mut self, _now_ms: u32) {
         self.host_connected = false;
-        self.test_until_ms = 0;
+        self.testing = None;
     }
 
-    /// Open a test window for `duration_secs`, saturating on overflow.
+    /// Open a test window for `duration_secs`, saturating the millisecond
+    /// duration at `u32::MAX`.
     pub fn on_test(&mut self, now_ms: u32, duration_secs: u32) {
-        self.test_until_ms = now_ms.saturating_add(duration_secs.saturating_mul(1000));
+        let duration_ms = duration_secs.saturating_mul(1000);
+        self.testing = (duration_ms > 0).then_some((now_ms, duration_ms));
     }
 
     /// Apply time-driven transitions. Call once per loop iteration, before the
@@ -62,6 +65,11 @@ impl SessionPolicy {
     pub fn tick(&mut self, now_ms: u32) {
         if self.host_connected && now_ms.wrapping_sub(self.last_contact_ms) > HOST_TIMEOUT_MS {
             self.host_connected = false;
+        }
+        if let Some((started_ms, duration_ms)) = self.testing {
+            if now_ms.wrapping_sub(started_ms) >= duration_ms {
+                self.testing = None;
+            }
         }
     }
 
@@ -71,7 +79,10 @@ impl SessionPolicy {
 
     /// True while a test window is open.
     pub fn is_testing(&self, now_ms: u32) -> bool {
-        now_ms < self.test_until_ms
+        matches!(
+            self.testing,
+            Some((started_ms, duration_ms)) if now_ms.wrapping_sub(started_ms) < duration_ms
+        )
     }
 
     /// True when the status response should report `paused`.
@@ -187,5 +198,19 @@ mod tests {
         let mut p = SessionPolicy::new(0);
         p.on_test(1000, u32::MAX);
         assert!(p.is_testing(1000));
+    }
+
+    #[test]
+    fn on_test_expires_cleanly_across_u32_rollover() {
+        let mut p = SessionPolicy::new(0);
+        let start = u32::MAX - 1000;
+        p.on_test(start, 5);
+        assert!(p.is_testing(start));
+        assert!(p.is_testing(start.wrapping_add(4999)));
+
+        let expired = start.wrapping_add(5000);
+        assert!(!p.is_testing(expired));
+        p.tick(expired);
+        assert!(!p.is_testing(expired));
     }
 }

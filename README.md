@@ -1,10 +1,10 @@
-# Waveshare RP2040-Zero Mouse Jiggler & Egui Configuration Tool
+# Mouse Jiggler & Egui Configuration Tool
 
-A high-performance USB-HID Mouse Jiggler firmware for the **Waveshare RP2040-Zero** with a cross-platform companion desktop GUI written in Rust using **egui**.
+A USB-HID Mouse Jiggler firmware for **Waveshare RP2040-Zero** and **nice!nano (nRF52840)** boards, with a cross-platform companion desktop GUI written in Rust using **egui**.
 
 ## Features
 
-- **RP2040 USB Composite Device**: Emulates a standard USB-HID mouse alongside a USB CDC-ACM virtual serial port for real-time control.
+- **USB Composite Device**: Emulates a standard USB-HID mouse alongside a USB CDC-ACM virtual serial port for real-time control.
 - **Configurable Motion Engines**:
   - **Random**: Pseudo-random cursor movements up to 400 px displacement, with an optional **Return to Home (RTH)** timer (in seconds) that tracks cumulative movement and returns the cursor to its exact starting coordinates, plus an optional **Click Home** left-click upon returning home.
   - **Gentle Nudge**: Alternating 2-pixel micro-steps with immediate return to origin.
@@ -17,8 +17,11 @@ A high-performance USB-HID Mouse Jiggler firmware for the **Waveshare RP2040-Zer
 ## Workspace Structure
 
 - `crates/common`: `no_std`-compatible shared protocol, commands, and serial framing.
-- `crates/firmware`: `#![no_std]` RP2040 firmware targeting `thumbv6m-none-eabi`.
+- `crates/firmware-core`: `no_std` shared jiggler motion engines, session policy, config codec, and CDC framing.
+- `crates/firmware-rp2040`: `#![no_std]` Embassy RP2040 firmware targeting `thumbv6m-none-eabi`.
+- `crates/firmware-nrf52840`: `#![no_std]` Embassy nRF52840 (nice!nano) firmware targeting `thumbv7em-none-eabihf`.
 - `crates/desktop-gui`: `std` desktop GUI application using `egui`/`eframe` and `serialport`.
+- `xtask`: host-side build orchestration and Adafruit-compatible nRF52840 UF2 generation.
 
 ---
 
@@ -26,50 +29,68 @@ A high-performance USB-HID Mouse Jiggler firmware for the **Waveshare RP2040-Zer
 
 ### 1. Prerequisites
 
-Install the Rust embedded target for Cortex-M0+ (RP2040):
+Install the Rust embedded targets (Cortex-M0+ for RP2040, Cortex-M4F for nRF52840):
 ```bash
-rustup target add thumbv6m-none-eabi
+rustup target add thumbv6m-none-eabi thumbv7em-none-eabihf
 ```
 
-Install the UF2 conversion tool:
+For RP2040 UF2 conversion, install `elf2uf2-rs`:
 ```bash
 cargo install elf2uf2-rs --locked
 ```
 
 ### 2. Building Firmware
 
-Build the release binary:
+Build both firmware targets and verify the nRF52840 image fits below `DFU_APP_DATA_RESERVED` (`0xEA000`):
 ```bash
-cargo build --release --package firmware --target thumbv6m-none-eabi
+cargo xtask build-all
 ```
 
-Convert to `.uf2` for the RP2040 bootloader:
+Or build each board individually:
 ```bash
-elf2uf2-rs target/thumbv6m-none-eabi/release/firmware target/thumbv6m-none-eabi/release/firmware.uf2
+cargo build --release --locked --package firmware-rp2040 --target thumbv6m-none-eabi
+cargo build --release --locked --package firmware-nrf52840 --target thumbv7em-none-eabihf
 ```
 
-### 3. Flashing to RP2040-Zero
+Convert to `.uf2`:
+```bash
+# RP2040:
+elf2uf2-rs target/thumbv6m-none-eabi/release/firmware-rp2040 target/thumbv6m-none-eabi/release/firmware-rp2040.uf2
 
+# nRF52840 (nice!nano, Adafruit UF2 bootloader):
+cargo xtask flash-nrf
+```
+
+### 3. Flashing
+
+#### RP2040-Zero
 Put the board into bootloader mode by holding down the **BOOT** button while pressing/releasing **RESET** (or while plugging it into USB). The volume `RPI-RP2` will appear.
 
 **Method A: Drag-and-drop or command line copy (Recommended on macOS)**
 ```bash
 # macOS:
-cp target/thumbv6m-none-eabi/release/firmware.uf2 /Volumes/RPI-RP2/
+cp target/thumbv6m-none-eabi/release/firmware-rp2040.uf2 /Volumes/RPI-RP2/
 
 # Linux:
-cp target/thumbv6m-none-eabi/release/firmware.uf2 /media/$USER/RPI-RP2/
+cp target/thumbv6m-none-eabi/release/firmware-rp2040.uf2 /media/$USER/RPI-RP2/
 
 # Windows (Command Prompt / PowerShell, assuming D: drive):
-copy target\thumbv6m-none-eabi\release\firmware.uf2 D:\
+copy target\thumbv6m-none-eabi\release\firmware-rp2040.uf2 D:\
 ```
 *Note: As soon as the `.uf2` file finishes copying, the board automatically reboots and runs the firmware, detaching the `RPI-RP2` drive.*
 
 **Method B: Direct deploy via elf2uf2-rs**
 ```bash
-elf2uf2-rs -d target/thumbv6m-none-eabi/release/firmware
+elf2uf2-rs -d target/thumbv6m-none-eabi/release/firmware-rp2040
 ```
 *(Note: On macOS, `elf2uf2-rs -d` can occasionally hang waiting for the OS volume mount lock. If that happens, press `Ctrl+C` and use Method A).*
+
+#### nice!nano (nRF52840)
+Double-tap **RESET** to enter the Adafruit UF2 bootloader (`NICENANO` volume), then copy the generated UF2:
+```bash
+# macOS (`cp -X` avoids Finder/extended-attribute copy error -36):
+cp -X target/thumbv7em-none-eabihf/release/firmware-nrf52840.uf2 /Volumes/NICENANO/
+```
 
 ### 4. Running the Desktop GUI
 

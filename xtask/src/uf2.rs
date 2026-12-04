@@ -98,9 +98,10 @@ pub fn emit_sized(segments: &[Segment], family_id: u32, total_blocks: Option<u32
 /// Pad `blocks` out to `total` by appending erased-flash blocks whose
 /// addresses continue upward past the end of the image.
 ///
-/// The padding fills the rest of the application region up to
-/// `USER_FLASH_END` (`0xEA000`) with erased flash, so it programs nothing
-/// meaningful and exists only to give the ghost volume the size it expects.
+/// For nRF52840, callers must verify `start_address + total * PAYLOAD_LEN <= 0xEA000`
+/// (the ghost volume size `3136 * 256 = 0xC4000` assumes `start_address == 0x26000`),
+/// so padding fills the rest of the application region up to `USER_FLASH_END`
+/// (`0xEA000`) without spilling into `DFU_APP_DATA_RESERVED` (`0xEA000..0xF4000`).
 pub fn pad_to_ghost_size(blocks: &mut Vec<(u32, [u8; PAYLOAD_LEN])>, total: u32) {
     let Some(&(last_address, _)) = blocks.last() else {
         return;

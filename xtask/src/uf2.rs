@@ -98,9 +98,9 @@ pub fn emit_sized(segments: &[Segment], family_id: u32, total_blocks: Option<u32
 /// Pad `blocks` out to `total` by appending erased-flash blocks whose
 /// addresses continue upward past the end of the image.
 ///
-/// The padding lands in the bootloader's reserved app-data region
-/// (`0xEA000`+), which is never executed, so the extra blocks are harmless to
-/// boot and exist only to give the ghost volume the size it insists on.
+/// The padding fills the rest of the application region up to
+/// `USER_FLASH_END` (`0xEA000`) with erased flash, so it programs nothing
+/// meaningful and exists only to give the ghost volume the size it expects.
 pub fn pad_to_ghost_size(blocks: &mut Vec<(u32, [u8; PAYLOAD_LEN])>, total: u32) {
     let Some(&(last_address, _)) = blocks.last() else {
         return;

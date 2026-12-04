@@ -1,7 +1,9 @@
 //! Minimal ELF reader: the loadable segments, and where the image ends.
 
-use anyhow::{Context, Result};
-use object::{Object, ObjectSegment};
+use anyhow::{anyhow, Context, Result};
+use object::elf::{FileHeader32, PT_LOAD};
+use object::read::elf::{FileHeader, ProgramHeader};
+use object::LittleEndian;
 
 /// A loaded region of the image, as the ELF's program headers describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,10 +36,9 @@ const RAM_START: u64 = 0x2000_0000;
 impl Image {
     /// Segments that live in flash.
     ///
-    /// `.data`'s *load* address is in flash but its *virtual* address is in
-    /// RAM, and `.bss` occupies RAM only; neither belongs in a flash-size
-    /// check, so filtering on the address keeps the check about the thing it
-    /// claims to measure.
+    /// Addresses are load addresses (see [`read`]), so `.data`'s initial
+    /// values appear here at their flash address and are programmed and
+    /// size-checked; RAM-only content never has a flash address.
     pub fn flash_segments(&self) -> impl Iterator<Item = &LoadedSegment> {
         self.segments.iter().filter(|s| s.address < RAM_START)
     }
@@ -83,17 +84,36 @@ impl Image {
     }
 }
 
+/// Read the `PT_LOAD` segments of a 32-bit little-endian ELF (both targets).
+///
+/// **Each segment is placed at its physical (load) address, `p_paddr`.** For
+/// `.data` the virtual address is in RAM while the initial values live in
+/// flash at `p_paddr` (`__sidata`), where the reset handler copies them from.
+/// `object`'s generic `ObjectSegment::address()` returns `p_vaddr`, and using
+/// it once silently dropped `.data` from the nRF UF2: the startup copy then
+/// filled Embassy's time driver with erased flash and the firmware hung on
+/// its first timer.
 pub fn read(bytes: &[u8]) -> Result<Image> {
-    let file = object::File::parse(bytes).context("not a parseable ELF")?;
+    let header = FileHeader32::<LittleEndian>::parse(bytes)
+        .context("not a parseable 32-bit little-endian ELF")?;
+    let endian = header.endian().context("unsupported ELF byte order")?;
+    let headers = header
+        .program_headers(endian, bytes)
+        .context("reading ELF program headers")?;
     let mut segments = Vec::new();
-    for segment in file.segments() {
-        // Only segments with a file-backed payload are loadable.
-        let (address, data) = (segment.address(), segment.data()?);
+    for ph in headers {
+        if ph.p_type(endian) != PT_LOAD {
+            continue;
+        }
+        let data = ph
+            .data(endian, bytes)
+            .map_err(|()| anyhow!("PT_LOAD segment data lies outside the file"))?;
+        // `.bss` and `.uninit` have no file-backed bytes to program.
         if data.is_empty() {
             continue;
         }
         segments.push(LoadedSegment {
-            address,
+            address: u64::from(ph.p_paddr(endian)),
             bytes: data.to_vec(),
         });
     }
@@ -103,6 +123,86 @@ pub fn read(bytes: &[u8]) -> Result<Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A minimal ELF32 LE executable with one `PT_LOAD` per `(vaddr, paddr,
+    /// bytes)`, laid out back to back after the program header table.
+    fn elf32(loads: &[(u32, u32, &[u8])]) -> Vec<u8> {
+        const EHDR: usize = 52;
+        const PHDR: usize = 32;
+        let mut out = vec![0u8; EHDR + PHDR * loads.len()];
+        out[..4].copy_from_slice(b"\x7fELF");
+        out[4] = 1; // ELFCLASS32
+        out[5] = 1; // ELFDATA2LSB
+        out[6] = 1; // EV_CURRENT
+        let put16 =
+            |b: &mut Vec<u8>, at: usize, v: u16| b[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        let put32 =
+            |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        put16(&mut out, 16, 2); // ET_EXEC
+        put16(&mut out, 18, 40); // EM_ARM
+        put32(&mut out, 20, 1);
+        put32(&mut out, 28, EHDR as u32); // e_phoff
+        put16(&mut out, 40, EHDR as u16); // e_ehsize
+        put16(&mut out, 42, PHDR as u16); // e_phentsize
+        put16(&mut out, 44, loads.len() as u16); // e_phnum
+        put16(&mut out, 46, 40); // e_shentsize
+        let mut offset = out.len();
+        for (index, (vaddr, paddr, bytes)) in loads.iter().enumerate() {
+            let ph = EHDR + index * PHDR;
+            put32(&mut out, ph, PT_LOAD);
+            put32(&mut out, ph + 4, offset as u32);
+            put32(&mut out, ph + 8, *vaddr);
+            put32(&mut out, ph + 12, *paddr);
+            put32(&mut out, ph + 16, bytes.len() as u32);
+            put32(&mut out, ph + 20, bytes.len() as u32);
+            offset += bytes.len();
+        }
+        for (_, _, bytes) in loads {
+            out.extend_from_slice(bytes);
+        }
+        out
+    }
+
+    /// The regression: `.data` has a RAM `p_vaddr` and a flash `p_paddr`.
+    /// Placing it by `p_vaddr` dropped it from the UF2 and the nRF firmware
+    /// hung on boot with its time driver initialised from erased flash.
+    #[test]
+    fn data_is_placed_at_its_flash_load_address_not_its_ram_address() {
+        let text = [0x11u8; 0x100];
+        let data = [0xD0u8, 0xD1, 0xD2, 0xD3];
+        let bytes = elf32(&[(0x26000, 0x26000, &text), (0x2000_0000, 0x26100, &data)]);
+
+        let image = read(&bytes).expect("valid ELF");
+        assert_eq!(
+            image.segments,
+            vec![
+                LoadedSegment {
+                    address: 0x26000,
+                    bytes: text.to_vec(),
+                },
+                LoadedSegment {
+                    address: 0x26100,
+                    bytes: data.to_vec(),
+                },
+            ]
+        );
+        let flash = image.flash_image().expect("flash content");
+        assert_eq!(
+            &flash.bytes[0x100..0x104],
+            &data,
+            ".data initialisers are programmed"
+        );
+        assert_eq!(
+            image.end_address(),
+            0x26104,
+            ".data counts towards the size check"
+        );
+    }
+
+    #[test]
+    fn read_rejects_bytes_that_are_not_an_elf() {
+        assert!(read(b"definitely not an ELF file, just text").is_err());
+    }
 
     #[test]
     fn flash_image_merges_unaligned_segments_into_one_aligned_run() {

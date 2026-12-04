@@ -35,7 +35,7 @@ use embassy_nrf::nvmc::Nvmc;
 #[cfg(target_arch = "arm")]
 use embassy_nrf::peripherals::USBD;
 #[cfg(target_arch = "arm")]
-use embassy_nrf::usb::vbus_detect::SoftwareVbusDetect;
+use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 #[cfg(target_arch = "arm")]
 use embassy_nrf::usb::{self, Driver};
 #[cfg(target_arch = "arm")]
@@ -60,6 +60,7 @@ use usbd_hid::descriptor::{MouseReport, SerializedDescriptor};
 #[cfg(target_arch = "arm")]
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<USBD>;
+    CLOCK_POWER => usb::vbus_detect::InterruptHandler;
 });
 
 /// Poll interval the host uses for HID reports; matches the RP2040 build.
@@ -74,15 +75,8 @@ const CDC_PACKET_LEN: u16 = 64;
 #[cfg(target_arch = "arm")]
 const LINE_CAPACITY: usize = 128;
 
-/// This board has no VBUS-detect pin, so the bus is reported as always
-/// present and powered (`research/web.md`'s nRF52840 USB driver section).
-/// `SoftwareVbusDetect::new` is not `const fn` (it wakes a waker), so it is
-/// built at runtime into a `StaticCell` rather than a plain `static`.
 #[cfg(target_arch = "arm")]
-static VBUS: StaticCell<SoftwareVbusDetect> = StaticCell::new();
-
-#[cfg(target_arch = "arm")]
-type UsbDriver = Driver<'static, &'static SoftwareVbusDetect>;
+type UsbDriver = Driver<'static, HardwareVbusDetect>;
 
 #[cfg(target_arch = "arm")]
 static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
@@ -107,8 +101,7 @@ async fn main(_spawner: Spawner) {
     nrf_config.hfclk_source = HfclkSource::ExternalXtal;
     let peripherals = embassy_nrf::init(nrf_config);
 
-    let vbus: &'static SoftwareVbusDetect = VBUS.init(SoftwareVbusDetect::new(true, true));
-    let driver = Driver::new(peripherals.USBD, Irqs, vbus);
+    let driver = Driver::new(peripherals.USBD, Irqs, HardwareVbusDetect::new(Irqs));
 
     let mut config = Config::new(identity::VID, identity::PID);
     config.manufacturer = Some(identity::MANUFACTURER);
@@ -232,6 +225,11 @@ async fn serial_task(
     let mut line: heapless::String<LINE_CAPACITY> = heapless::String::new();
     let mut buf = [0u8; 64];
 
+    // Wait for the USB host to enable the CDC ACM interface before reading;
+    // on nRF52840, `read_packet` returns `EndpointError::Disabled` immediately
+    // while disconnected, which would otherwise spin and starve `usb.run()`.
+    rx.wait_connection().await;
+
     loop {
         // Select between an inbound packet and an outbound reply so a reply is
         // never delayed behind a silent host.
@@ -267,7 +265,10 @@ async fn serial_task(
                     request = Some(Request::PartialLine);
                 }
             }
-            embassy_futures::select::Either::First(Err(_)) => {}
+            embassy_futures::select::Either::First(Err(_)) => {
+                line.clear();
+                rx.wait_connection().await;
+            }
             embassy_futures::select::Either::Second(reply) => pending_reply = Some(reply),
         }
 

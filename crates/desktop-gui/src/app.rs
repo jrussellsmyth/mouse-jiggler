@@ -90,7 +90,7 @@ impl eframe::App for JigglerApp {
                     }
                     ClientEvent::HandshakeVerified(port) => {
                         self.device_verified = true;
-                        self.status_message = format!("Verified RP2040 Mouse Jiggler on {}", port);
+                        self.status_message = format!("Verified Mouse Jiggler on {}", port);
                     }
                     ClientEvent::Disconnected => {
                         self.connected_port = None;
@@ -138,7 +138,7 @@ impl eframe::App for JigglerApp {
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("RP2040 Mouse Jiggler Controller");
+            ui.heading("Mouse Jiggler Controller");
             ui.add_space(8.0);
 
             ui.group(|ui| {
@@ -353,7 +353,7 @@ impl eframe::App for JigglerApp {
                 } else if self.device_testing {
                     "TESTING SEQUENCE ACTIVE (10s)"
                 } else if self.device_paused {
-                    "PAUSED (Configuration session active - Verified RP2040)"
+                    "PAUSED (Configuration session active - Verified)"
                 } else {
                     "Active"
                 };

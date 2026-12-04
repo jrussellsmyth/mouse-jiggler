@@ -2,12 +2,17 @@
 resolver = "2"
 members = [
     "crates/common",
-    "crates/firmware",
+    "crates/firmware-core",
+    "crates/firmware-rp2040",
+    "crates/firmware-nrf52840",
     "crates/desktop-gui",
+    "xtask",
 ]
 default-members = [
     "crates/common",
+    "crates/firmware-core",
     "crates/desktop-gui",
+    "xtask",
 ]
 
 [workspace.package]
@@ -15,3 +20,30 @@ version = "0.1.0"
 edition = "2021"
 authors = ["Mouse Jiggler Authors"]
 license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+common = { path = "crates/common" }
+firmware-core = { path = "crates/firmware-core" }
+heapless = "0.8"
+embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread"] }
+embassy-time = "0.5"
+embassy-usb = { version = "0.6", features = ["max-interface-count-4", "max-handler-count-4"] }
+usbd-hid = "0.10"
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+panic-halt = "0.2"
+
+[workspace.lints.rust]
+# `deny`, not `forbid`, so one target can opt in with an explicit justification:
+# the hardware diagnostic must write nRF GPIO registers with no HAL. Every
+# shipped crate is still checked by the gate's `-D unsafe_code`.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

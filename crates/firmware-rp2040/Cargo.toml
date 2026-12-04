@@ -1,0 +1,28 @@
+[package]
+name = "firmware-rp2040"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common.workspace = true
+firmware-core.workspace = true
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+embassy-executor = { workspace = true }
+embassy-time.workspace = true
+embassy-usb.workspace = true
+usbd-hid.workspace = true
+embassy-rp = { version = "0.10", features = ["rp2040", "time-driver", "critical-section-impl", "boot2-w25q080", "rt"] }
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+panic-halt.workspace = true
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+heapless.workspace = true
+static_cell = "2"
+# Cortex-M0+ has no compare-and-swap, so portable-atomic needs the critical-section fallback.
+portable-atomic = { version = "1", features = ["critical-section"] }
+
+[lints]
+workspace = true

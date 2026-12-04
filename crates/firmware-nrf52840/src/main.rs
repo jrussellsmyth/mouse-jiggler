@@ -220,6 +220,8 @@ static REPORTS: embassy_sync::channel::Channel<Mutex, HidOut, 8> =
 
 #[cfg(target_arch = "arm")]
 static USB_CONFIGURED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(target_arch = "arm")]
+static USB_SUSPENDED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_arch = "arm")]
 struct UsbStateHandler;
@@ -229,11 +231,13 @@ impl embassy_usb::Handler for UsbStateHandler {
     fn enabled(&mut self, enabled: bool) {
         if !enabled {
             USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
+            USB_SUSPENDED.store(false, core::sync::atomic::Ordering::Relaxed);
         }
     }
 
     fn reset(&mut self) {
         USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
+        USB_SUSPENDED.store(false, core::sync::atomic::Ordering::Relaxed);
     }
 
     fn configured(&mut self, configured: bool) {
@@ -241,9 +245,7 @@ impl embassy_usb::Handler for UsbStateHandler {
     }
 
     fn suspended(&mut self, suspended: bool) {
-        if suspended {
-            USB_CONFIGURED.store(false, core::sync::atomic::Ordering::Relaxed);
-        }
+        USB_SUSPENDED.store(suspended, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -382,6 +384,7 @@ async fn engine_task(
         }
 
         let should_jiggle = USB_CONFIGURED.load(core::sync::atomic::Ordering::Relaxed)
+            && !USB_SUSPENDED.load(core::sync::atomic::Ordering::Relaxed)
             && state.session.should_jiggle(now_ms);
         if should_jiggle && !state.was_jiggling {
             state.engine.on_jiggle_start(now_ms);

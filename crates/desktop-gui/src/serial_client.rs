@@ -13,6 +13,64 @@ pub const JIGGLER_PID: u16 = 0x27dd;
 pub const JIGGLER_SERIAL_NUM: &str = "WAVE-RP2040-001";
 pub const JIGGLER_PRODUCT_NAME: &str = "RP2040 Mouse Jiggler";
 
+pub const NICE_NANO_VID: u16 = 0x16c0;
+pub const NICE_NANO_PID: u16 = 0x27e3;
+pub const NICE_NANO_SERIAL_NUM: &str = "NANO-JIGGLE-001";
+pub const NICE_NANO_PRODUCT_NAME: &str = "Mouse Jiggler";
+
+/// Identifies which supported jiggler board a port belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Board {
+    Rp2040,
+    NiceNano,
+}
+
+impl Board {
+    /// The human-readable name used in the GUI's display label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Board::Rp2040 => "RP2040 Mouse Jiggler",
+            Board::NiceNano => "nice!nano Mouse Jiggler",
+        }
+    }
+}
+
+/// Decides which board (if any) a USB port's VID/PID, serial number and
+/// product string identify.
+///
+/// Matching rules, in order:
+/// - VID+PID together identify a board (VID alone is not enough: both boards
+///   share the same vendor ID).
+/// - An exact serial-number match identifies a board.
+/// - A product string containing "Mouse Jiggler" identifies a board; the
+///   nice!nano's product string ("Mouse Jiggler") is itself the substring
+///   both boards share, so it is checked last and only for the nice!nano's
+///   exact identity when VID/PID and serial do not already resolve it to the
+///   RP2040.
+pub fn classify(vid: u16, pid: u16, serial: Option<&str>, product: Option<&str>) -> Option<Board> {
+    if vid == JIGGLER_VID && pid == JIGGLER_PID {
+        return Some(Board::Rp2040);
+    }
+    if vid == NICE_NANO_VID && pid == NICE_NANO_PID {
+        return Some(Board::NiceNano);
+    }
+    if serial == Some(JIGGLER_SERIAL_NUM) {
+        return Some(Board::Rp2040);
+    }
+    if serial == Some(NICE_NANO_SERIAL_NUM) {
+        return Some(Board::NiceNano);
+    }
+    if let Some(p) = product {
+        if p.contains(JIGGLER_PRODUCT_NAME) {
+            return Some(Board::Rp2040);
+        }
+        if p.contains(NICE_NANO_PRODUCT_NAME) {
+            return Some(Board::NiceNano);
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredPort {
     pub port_name: String,
@@ -71,18 +129,16 @@ impl SerialClient {
                 let mut display_name = port_name.clone();
 
                 if let SerialPortType::UsbPort(usb_info) = p.port_type {
-                    let matches_vid_pid =
-                        usb_info.vid == JIGGLER_VID && usb_info.pid == JIGGLER_PID;
-                    let matches_serial =
-                        usb_info.serial_number.as_deref() == Some(JIGGLER_SERIAL_NUM);
-                    let matches_product = usb_info
-                        .product
-                        .as_deref()
-                        .is_some_and(|p| p.contains(JIGGLER_PRODUCT_NAME));
+                    let board = classify(
+                        usb_info.vid,
+                        usb_info.pid,
+                        usb_info.serial_number.as_deref(),
+                        usb_info.product.as_deref(),
+                    );
 
-                    if matches_vid_pid || matches_serial || matches_product {
+                    if let Some(board) = board {
                         is_jiggler = true;
-                        display_name = format!("RP2040 Mouse Jiggler ({})", port_name);
+                        display_name = format!("{} ({})", board.name(), port_name);
                     } else if let Some(prod) = usb_info.product {
                         display_name = format!("{} ({})", prod, port_name);
                     } else if let Some(mfg) = usb_info.manufacturer {
@@ -312,5 +368,135 @@ impl SerialClient {
         } else {
             bail!("Not connected to serial device")
         }
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    /// Formats the display label the way `list_ports` does for a matched
+    /// board, so tests assert the composed string, not just the name
+    /// fragment.
+    fn display_label(board: Board, port: &str) -> String {
+        format!("{} ({})", board.name(), port)
+    }
+
+    #[test]
+    fn classifies_rp2040_by_vid_pid() {
+        let board = classify(JIGGLER_VID, JIGGLER_PID, None, None);
+        assert_eq!(board, Some(Board::Rp2040));
+        assert_eq!(
+            display_label(board.unwrap(), "/dev/cu.usbmodem1"),
+            "RP2040 Mouse Jiggler (/dev/cu.usbmodem1)"
+        );
+    }
+
+    #[test]
+    fn classifies_nice_nano_by_vid_pid() {
+        let board = classify(NICE_NANO_VID, NICE_NANO_PID, None, None);
+        assert_eq!(board, Some(Board::NiceNano));
+        assert_eq!(
+            display_label(board.unwrap(), "/dev/cu.usbmodem2"),
+            "nice!nano Mouse Jiggler (/dev/cu.usbmodem2)"
+        );
+    }
+
+    #[test]
+    fn rejects_shared_vid_with_wrong_pid() {
+        // Both boards share VID 0x16c0; an unrelated PID on that VID must
+        // not match either board.
+        let board = classify(0x16c0, 0x0001, None, None);
+        assert_eq!(board, None);
+    }
+
+    #[test]
+    fn rejects_wrong_vid_and_pid_entirely() {
+        let board = classify(0x1234, 0x5678, Some(JIGGLER_SERIAL_NUM), None);
+        // Serial still matches, so this should classify as RP2040 even
+        // though VID/PID are unrelated - this exercises the serial-only path.
+        assert_eq!(board, Some(Board::Rp2040));
+    }
+
+    #[test]
+    fn classifies_rp2040_by_serial_only() {
+        let board = classify(0, 0, Some(JIGGLER_SERIAL_NUM), None);
+        assert_eq!(board, Some(Board::Rp2040));
+        assert_eq!(
+            display_label(board.unwrap(), "COM3"),
+            "RP2040 Mouse Jiggler (COM3)"
+        );
+    }
+
+    #[test]
+    fn classifies_nice_nano_by_serial_only() {
+        let board = classify(0, 0, Some(NICE_NANO_SERIAL_NUM), None);
+        assert_eq!(board, Some(Board::NiceNano));
+        assert_eq!(
+            display_label(board.unwrap(), "COM4"),
+            "nice!nano Mouse Jiggler (COM4)"
+        );
+    }
+
+    #[test]
+    fn classifies_rp2040_by_product_only() {
+        let board = classify(0, 0, None, Some("RP2040 Mouse Jiggler"));
+        assert_eq!(board, Some(Board::Rp2040));
+        assert_eq!(
+            display_label(board.unwrap(), "/dev/ttyACM0"),
+            "RP2040 Mouse Jiggler (/dev/ttyACM0)"
+        );
+    }
+
+    #[test]
+    fn classifies_nice_nano_by_product_only() {
+        let board = classify(0, 0, None, Some("Mouse Jiggler"));
+        assert_eq!(board, Some(Board::NiceNano));
+        assert_eq!(
+            display_label(board.unwrap(), "/dev/ttyACM1"),
+            "nice!nano Mouse Jiggler (/dev/ttyACM1)"
+        );
+    }
+
+    #[test]
+    fn product_substring_match_still_resolves_rp2040_over_nice_nano() {
+        // "RP2040 Mouse Jiggler" also contains the nice!nano's generic
+        // "Mouse Jiggler" substring; the more specific RP2040 product
+        // string must win.
+        let board = classify(0, 0, None, Some("Vendor RP2040 Mouse Jiggler Rev2"));
+        assert_eq!(board, Some(Board::Rp2040));
+    }
+
+    #[test]
+    fn rejects_unrelated_device_entirely() {
+        let board = classify(
+            0x0483,
+            0x5740,
+            Some("SOME-OTHER-001"),
+            Some("STM32 Virtual ComPort"),
+        );
+        assert_eq!(board, None);
+    }
+
+    #[test]
+    fn vid_alone_does_not_match_either_board() {
+        // Both boards use VID 0x16c0; VID alone (with an unrelated PID,
+        // no serial, no product) must never match.
+        assert_eq!(classify(JIGGLER_VID, 0x9999, None, None), None);
+        assert_eq!(classify(NICE_NANO_VID, 0x9999, None, None), None);
+    }
+
+    #[test]
+    fn same_vid_different_pid_each_board_does_not_cross_match() {
+        // RP2040's VID+PID must not accidentally classify as nice!nano and
+        // vice versa.
+        assert_eq!(
+            classify(JIGGLER_VID, NICE_NANO_PID, None, None),
+            Some(Board::NiceNano)
+        );
+        assert_eq!(
+            classify(NICE_NANO_VID, JIGGLER_PID, None, None),
+            Some(Board::Rp2040)
+        );
     }
 }

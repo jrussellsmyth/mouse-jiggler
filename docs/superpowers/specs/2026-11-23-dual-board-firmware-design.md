@@ -42,7 +42,9 @@ the USB stack differs.
    tick count, so there is no 71-minute wrap and no manual accumulator. The
    wrap-safety test becomes unnecessary; uptime is simply computed from
    `Instant`. Verified: advancing 3 hours against `MockDriver` returns exactly
-   `10800` seconds.
+   `10800` seconds. Do **not** pin `tick-hz-*` explicitly: `embassy-nrf`'s
+   `time-driver-rtc1` already fixes 32768 Hz and a second declaration is a
+   duplicate-`TICK_HZ` compile error.
 
 2. **Both boards' flash APIs have the same shape.** `nrf::nvmc::Nvmc` and
    `rp::flash::Flash` both implement `embedded-storage` `NorFlash`: 4 KB erase
@@ -59,6 +61,33 @@ the USB stack differs.
 4. **The core engine stays `u32`-millisecond based.** See "Verification and
    timing" below — converting the engine to async would gain nothing and cost
    testability, so it remains synchronous and is driven by a ticker.
+
+### USB identity
+
+| Board | VID | PID | Product string | Serial |
+| --- | --- | --- | --- | --- |
+| RP2040-Zero | `0x16c0` | `0x27dd` | `RP2040 Mouse Jiggler` | `WAVE-RP2040-001` |
+| nice!nano | `0x16c0` | `0x27e3` | `Mouse Jiggler` | `NANO-JIGGLE-001` |
+
+`0x16c0` is the V-USB hobbyist VID already in use; `0x27dd` is V-USB's assigned
+"CDC-ACM class devices" slot and the assigned range ends at `0x27e2`, so
+`0x27e3` is the next unassigned PID and adds no new ID claim. The GUI matches
+on VID **and** PID, so it must accept both pairs; product-name matching (a
+`"Mouse Jiggler"` substring) covers the rest.
+
+### Executor features are per-crate, not workspace-wide
+
+Cargo unions features across a dependency graph, and this bit twice:
+
+- `embassy-executor` must enable `executor-thread` (that is where the `main`
+  macro lives) for both boards.
+- `embassy-rp` must **not** enable its own `executor-thread`, because the HAL
+  defines its own `__pender`; enabling both is a duplicate-symbol link error.
+  The HAL's executor is then *not* used, so the plain
+  `#[embassy_executor::main]` form applies on RP2040.
+
+Declaring `executor-thread` in `[workspace.dependencies]` made every crate
+inherit it. Put it on the dependency that needs it, per crate.
 
 ### Costs accepted
 
@@ -159,7 +188,7 @@ plain `cargo test`.
   - `decode_config(&[u8]) -> Option<JiggleConfig>`
 
   The existing format is preserved exactly: 9 little-endian `u32` words, magic
-  `0x4A49_4749` (`'JIGI'`), and a trailing XOR checksum over words 0..=6
+  `0x4A49_4749` (`'JIGI'`), and a trailing XOR checksum over words 0..=7
   verified against word 8. Each board crate supplies only "write these bytes to
   this page" and "read these bytes from this page"; the encoding is shared and
   tested once.
@@ -215,7 +244,7 @@ Layout, verified from the `adafruit/Adafruit_nRF52_Bootloader` sources:
 | --- | --- | --- |
 | App flash origin | `0x26000` | `dfu_types.h` `CODE_REGION_1_START` |
 | App flash ceiling | `0xEA000` | `DFU_APP_DATA_RESERVED = 10*4096` |
-| RAM | `0x20000000`, `0x40000` | bootloader `CF2` config `RAM_BYTES=0x40000` |
+| RAM | `0x20000008`, `0x40000 - 8` | bootloader `CF2` config `RAM_BYTES=0x40000`, minus 8 bytes reserved for the MBR |
 | UF2 family | `0xADA52840` | `uf2cfg.h` |
 | SoftDevice S140 6.1.1 | `0x1000`–`0x26000` | `CMakeLists.txt` |
 
@@ -226,7 +255,7 @@ MEMORY
 {
   FLASH  (rx) : ORIGIN = 0x26000,    LENGTH = 0xEA000 - 0x26000
   CONFIG (r)  : ORIGIN = 0xF3000,    LENGTH = 0x1000
-  RAM    (rwx): ORIGIN = 0x20000000, LENGTH = 0x40000
+  RAM    (rwx): ORIGIN = 0x20000008, LENGTH = 0x40000 - 8
 }
 ```
 
@@ -246,20 +275,27 @@ Runtime: `embassy-executor` with `platform-cortex-m` and `executor-thread`,
 the composite HID + CDC build for this target were both verified by
 compilation.
 
-`embassy-nrf` supplies the `critical-section` backend itself (it depends on
-`critical-section` directly and implements the single-core variant for
-Cortex-M), so neither board crate needs an explicit backend feature for the
-firmware build. Host tests need `critical-section` with `std` in
-`dev-dependencies` — confirmed by running a `MockDriver` test.
+**`embassy-nrf` does NOT supply a `critical-section` backend.** It calls
+`critical_section::with` but leaves the implementation to the application: the
+link fails on `_critical_section_1_0_acquire` until `cortex-m` is pulled in
+with `critical-section-single-core`. (On RP2040, `embassy-rp`'s
+`critical-section-impl` feature covers it.) Host tests likewise need
+`critical-section` with `std` — confirmed by running a real test.
 
 Board differences, all confined to wiring:
 
-1. `embassy-nrf` configures the HFCLK and starts the 32 MHz crystal as part of
-   USB driver construction, so there is no `enable_ext_hfosc()` call to port.
-2. The nRF USB driver is generic over `VbusDetect`. nice!nano has no VBUS
-   detect pin, so `SoftwareVbusDetect::new(true, true)` is used rather than the
-   `HardwareVbusDetect` the DK examples show. This is the one nRF-specific
-   decision the RP2040 path does not have.
+1. **The crystal must be started explicitly.** `embassy_nrf::init` defaults to
+   `HfclkSource::Internal` ("hobby nrf52 boards … without external XTALs"), and
+   USB needs the external 32 MHz crystal. Pass
+   `Config { hfclk_source: HfclkSource::ExternalXtal, ..Default::default() }`
+   to `embassy_nrf::init`, or start it by hand
+   (`pac::CLOCK.tasks_hfclkstart()`). Without this, USB never enumerates.
+   An earlier draft of this spec claimed Embassy handled it; that was wrong.
+2. The nRF USB driver is generic over `VbusDetect`. nice!nano uses
+   `HardwareVbusDetect` on the `CLOCK_POWER` interrupt (`USBDETECTED`,
+   `USBREMOVED`, `USBPWRRDY`), which reads the nRF52840 `POWER`/`USBREGSTATUS`
+   peripheral directly. This is the one nRF-specific decision the RP2040 path
+   does not have.
 3. Distinct USB strings and serial number, so the GUI can tell the boards
    apart and the product-name match is unambiguous.
 4. No timer accumulator. `embassy-time`'s `Instant` is a `u64` tick count, so
@@ -273,15 +309,12 @@ Identical and shared: the composite HID + CDC builder, the command dispatch
 `match`, the host-connected / paused / testing state machine, and every motion
 behaviour.
 
-#### Open question, resolved at hardware test
+#### Resolved at hardware test
 
-The bootloader calls `sd_softdevice_vector_table_base_set(app_addr)` before
-jumping, so a bare-metal application at `0x26000` should not need to set VTOR
-itself. If USB fails to enumerate, the MBR's failure fallback stores a forward
-address in the first word of SRAM, and the fix is reserving 4 bytes at the
-bottom of RAM. This is recorded as the first thing to check rather than
-pre-emptively reserving, since known-working projects place RAM at
-`0x20000000`.
+The MBR at `0x00000000` uses `0x20000000..0x20000008` for interrupt forwarding
+when booting under SoftDevice/Adafruit bootloader. Reserving those 8 bytes in
+`memory.x` (`RAM ORIGIN = 0x20000008, LENGTH = 0x40000 - 8`) prevents `Reset`
+from overwriting the MBR's forwarding pointer with `.data`.
 
 ### `xtask`
 
@@ -381,7 +414,7 @@ over:
 
 | Risk | Mitigation |
 | --- | --- |
-| USB does not enumerate on nRF | Check VTOR / MBR forward address first (above); `SoftwareVbusDetect` is the likely second suspect |
+| USB does not enumerate on nRF | Reserve `0x20000000..0x20000008` for MBR (`memory.x`), wait for CDC connection before reading, and use `HardwareVbusDetect` |
 | nRF image overflows the app region | `xtask build-all` asserts the size |
 | Persisted config page collides with `.bss` | Page reserved in the linker script and asserted by the build |
 | RP2040 regresses during the Embassy port | RP2040 hardware regression step runs before any nRF work; existing engine tests gate the core |

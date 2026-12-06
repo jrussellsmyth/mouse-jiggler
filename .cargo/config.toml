@@ -1,4 +1,13 @@
+[alias]
+xtask = "run --package xtask --"
+
 [target.thumbv6m-none-eabi]
+rustflags = [
+    "-C", "link-arg=--nmagic",
+    "-C", "link-arg=-Tlink.x",
+]
+
+[target.thumbv7em-none-eabihf]
 rustflags = [
     "-C", "link-arg=--nmagic",
     "-C", "link-arg=-Tlink.x",

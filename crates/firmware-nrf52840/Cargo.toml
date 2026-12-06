@@ -1,0 +1,40 @@
+[package]
+name = "firmware-nrf52840"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common.workspace = true
+firmware-core.workspace = true
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+embassy-executor.workspace = true
+embassy-time.workspace = true
+embassy-usb.workspace = true
+usbd-hid.workspace = true
+embassy-nrf = { version = "0.11", features = ["nrf52840", "time-driver-rtc1", "gpiote", "rt"] }
+cortex-m = { workspace = true, features = ["critical-section-single-core"] }
+cortex-m-rt.workspace = true
+panic-halt.workspace = true
+embassy-futures = "0.1"
+embassy-sync = "0.8"
+heapless.workspace = true
+static_cell = "2"
+embedded-storage = "0.3"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "diag"
+path = "src/bin/diag.rs"
+test = false
+bench = false
+# The diag binary links no HAL, so it must pull the device vector table in
+# itself: `nrf-pac`'s `rt` feature is what enables `cortex-m-rt/device`.
+required-features = []
+
+[[bin]]
+name = "firmware-nrf52840"
+path = "src/main.rs"

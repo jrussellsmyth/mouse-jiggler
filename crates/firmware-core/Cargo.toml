@@ -1,0 +1,16 @@
+[package]
+name = "firmware-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+common.workspace = true
+heapless.workspace = true
+
+[dev-dependencies]
+embassy-time = { workspace = true, features = ["mock-driver", "generic-queue-8"] }
+critical-section = { version = "1", features = ["std"] }
+
+[lints]
+workspace = true

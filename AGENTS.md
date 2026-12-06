@@ -1,36 +1,38 @@
-# Root AGENTS.md template
+# mouse-jiggler: agent instructions
 
-`/loops:init` installs this as the target repository's `AGENTS.md` (merging with an existing one, never overwriting it). Replace `<module>` and keep the file short: it links to the specs instead of copying them (`specs/CONTEXT_DISCIPLINE.md §6`).
+USB mouse jiggler firmware for two boards (Waveshare RP2040-Zero, nice!nano nRF52840) plus an egui desktop GUI that configures it over a CDC serial port. Rust workspace, toolchain pinned in `rust-toolchain.toml`. Read only what the current task needs.
 
-```markdown
-# <module>: agent instructions
+## Layout
+- `crates/common`: `no_std` shared protocol (`JiggleConfig`, commands, telemetry). Used by firmware and GUI.
+- `crates/firmware-core`: `no_std`, hardware-free engine (`jiggler`, `session`, `framing`, `codec`). Host-testable; all logic worth testing lives here.
+- `crates/firmware-rp2040`, `crates/firmware-nrf52840`: Embassy board crates (USB composite HID + CDC, flash config store). Thin; only board wiring. nRF also has `src/bin/diag.rs`, a register-level hardware diagnostic (the only place `unsafe` is justified).
+- `crates/desktop-gui`: `std` egui/eframe app (`serial_client.rs` talks to the device, `app.rs` is UI).
+- `xtask`: host build orchestration and UF2 generation (`cargo xtask build-all`, `cargo xtask flash-nrf`).
+- `docs/superpowers/specs/`: design spec (Embassy decision, dual-board design). `README.md`: build/flash instructions.
+- `artifacts/` is gitignored output (UF2/hex/ELF); never commit it.
 
-Read only what the current task needs.
+## Commands
+```bash
+cargo test --workspace                       # host tests (default-members exclude the firmware crates)
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo xtask build-all                        # builds both firmwares and emits UF2s
+cargo build --release --locked -p firmware-rp2040 --target thumbv6m-none-eabi
+cargo build --release --locked -p firmware-nrf52840 --target thumbv7em-none-eabihf
+cargo run -p desktop-gui --release
+```
+Firmware crates only build for their ARM target; plain `cargo build`/`cargo test` skips them (see `default-members`). Always build both boards after touching `common` or `firmware-core`.
 
-## Where things are
-- `.loops/`: loops config and run directories (`.loops/config.json`, `.loops/runs/<id>/`).
-- Loops plugin specs and skills: run `loops path specs` for the absolute path (`ARCHITECTURE.md`, `SOLID.md`, `TESTING.md`, `REPO_PRACTICES.md`, `CONTEXT_DISCIPLINE.md`, `WORKFLOW.md`, and `languages/<id>/RULES.md` for each language below).
-- Languages: <ids from `loops lang detect`, with their roots>.
-- Package contracts: the nearest package `AGENTS.md`. Decisions: `docs/adr/`.
-
-## Non-negotiables
-- Dependencies point inward: adapters -> application -> domain.
-- The domain stays headless: no HTTP, SQL, queue, filesystem or vendor types.
-- Code that depends on an adapter, or an adapter that depends on the application, uses a small single-purpose consumer-owned port. Concrete types are built only in the wiring-only composition root.
-- SOLID limits (operations, fields, port size, module size) are advisory warnings from `loops arch`; registration at load time, runtime-assigned module-level state and logic in the composition root are errors.
-- Search before creating a shared primitive: this repo, then the standard library, then a well-known library.
-- Third-party libraries only in the composition root, adapters and `platform`; never in the domain or application layers.
-- Injected clock, RNG and IDs in authoritative code: no wall-clock reads, global random draws or spawned concurrent work in the domain.
-- No global scans: use indexes, batching and invalidation.
-- Need-, threat- or threshold-driven behaviour starts and stops at different thresholds (or has a minimum duration or cooldown) and ships a no-flap test.
-- Hard gate: all new code has unit tests, new-code coverage is at least 70%, and every test run uses the race detector or the language pack's race substitute (`loops gate`, the test-guard hook). Never weaken or delete a test to get green.
-- State changes enter as typed commands; retried operations carry an idempotency key.
-- Remove unused code, config and loaders in the change that makes them unused.
-- Read long files by `offset`/`limit`; hooks deny whole-file Reads over 500 lines and shell views over 150 lines.
-
-## Precedence
-This repository's own rules (this file, `CLAUDE.md`, `.cursor/rules`, CONTRIBUTING, linter configs) win over the loops defaults above. When an agent follows a project rule instead of a loops rule it records it with `loops run override --rule "<loops rule>" --project "<project rule, file:line>" --note "<what was done>"`; the list is posted on the PR as a comment.
+## Project rules
+- Lints are enforced workspace-wide: `unwrap`, `expect`, `panic`, `todo`, `dbg!` are denied outside tests; `unsafe_code` is `deny`. Don't add `#[allow]` to get around them.
+- Keep logic in `firmware-core`/`common` with unit tests; board crates stay wiring-only. Time is injected (`u32` ms), no wall-clock reads in the engine.
+- The flash config record format is frozen (`CONFIG_MAGIC`, `CONFIG_RECORD_LEN`); changing it invalidates settings stored on devices. The serial protocol must stay compatible between GUI and both firmwares.
+- Boards enumerate with different USB identities (`identity.rs`); the GUI matches ports by descriptor and verifies with a handshake. Don't match by port name.
+- nRF52840 uses the Adafruit UF2 bootloader with a SoftDevice/MBR: RAM starts after the MBR's reserved bytes and UF2s must be padded to the ghost-volume size (handled in `xtask`). Don't change `memory.x` or UF2 emission casually.
+- No hardware is available to CI or to you: say clearly when a change is only compile/host-test verified versus tested on a real board.
 
 ## Workflow
-Tickets go through `/loops:work <ticket>`. Status: `/loops:status`. Report: `/loops:report`.
-```
+- Hard gate: new code has unit tests, new-code coverage at least 70% (GUI and firmware board crates are excluded in `.loops/config.json`), tests run with the race detector or equivalent. Never weaken or delete a test to get green.
+- Remove code made unused by your change in the same change. Search the repo before adding a shared helper.
+- Tickets go through `/loops:work <ticket>`; status `/loops:status`; report `/loops:report`. Repo rules here win over loops defaults (`loops run override ...` records the deviation).
+- Use `offset`/`limit` for long files; whole-file Reads over 500 lines are denied by hooks.

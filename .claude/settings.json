@@ -12,7 +12,6 @@
       "Bash(git log:*)"
     ],
     "deny": [
-      "Bash(cargo xtask flash-nrf:*)",
       "Bash(git push --force:*)"
     ]
   }

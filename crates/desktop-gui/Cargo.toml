@@ -3,6 +3,11 @@ name = "desktop-gui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Desktop configuration tool for the Mouse Jiggler firmware"
+
+[[bin]]
+name = "mouse-jiggler-config"
+path = "src/main.rs"
 
 [dependencies]
 common = { path = "../common" }
@@ -13,3 +18,26 @@ crossbeam-channel = "0.5"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+
+# winit needs a windowing backend on Linux; eframe's default features (which
+# carry them) are switched off above to avoid pulling in wgpu.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
+
+[package.metadata.packager]
+product-name = "Mouse Jiggler Config"
+identifier = "io.github.jrussellsmyth.mouse-jiggler"
+publisher = "Mouse Jiggler Authors"
+category = "Utility"
+long-description = "Configure and monitor Mouse Jiggler firmware on the RP2040-Zero and nice!nano boards over USB serial."
+before-packaging-command = "cargo build --release --locked -p desktop-gui"
+out-dir = "../../dist"
+binaries-dir = "../../target/release"
+icons = [
+    "assets/icon-32.png",
+    "assets/icon-128.png",
+    "assets/icon-256.png",
+    "assets/icon-512.png",
+    "assets/icon.icns",
+    "assets/icon.ico",
+]

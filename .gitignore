@@ -30,3 +30,6 @@ Thumbs.db
 *.swo
 .idea/
 artifacts/
+
+# Installer output (cargo-packager)
+dist/

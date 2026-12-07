@@ -20,6 +20,7 @@ cargo xtask build-all                        # builds both firmwares and emits U
 cargo build --release --locked -p firmware-rp2040 --target thumbv6m-none-eabi
 cargo build --release --locked -p firmware-nrf52840 --target thumbv7em-none-eabihf
 cargo run -p desktop-gui --release
+(cd crates/desktop-gui && cargo packager --release --formats dmg)   # installer; needs cargo-packager
 ```
 Firmware crates only build for their ARM target; plain `cargo build`/`cargo test` skips them (see `default-members`). Always build both boards after touching `common` or `firmware-core`.
 
@@ -30,6 +31,10 @@ Firmware crates only build for their ARM target; plain `cargo build`/`cargo test
 - Boards enumerate with different USB identities (`identity.rs`); the GUI matches ports by descriptor and verifies with a handshake. Don't match by port name.
 - nRF52840 uses the Adafruit UF2 bootloader with a SoftDevice/MBR: RAM starts after the MBR's reserved bytes and UF2s must be padded to the ghost-volume size (handled in `xtask`). Don't change `memory.x` or UF2 emission casually.
 - No hardware is available to CI or to you: say clearly when a change is only compile/host-test verified versus tested on a real board.
+
+## CI and releases
+- `.github/workflows/ci.yml` runs on PRs and main; `.github/workflows/release.yml` runs on a `vX.Y.Z` tag (must equal `[workspace.package].version`) and publishes UF2s and installers. Pin third-party actions to commit SHAs. Installers are unsigned.
+- The GUI binary is `mouse-jiggler-config`. Linux builds need the `x11`/`wayland` eframe features (set in `crates/desktop-gui/Cargo.toml`) and `libudev-dev`.
 
 ## Workflow
 - Hard gate: new code has unit tests, new-code coverage at least 70% (GUI and firmware board crates are excluded in `.loops/config.json`), tests run with the race detector or equivalent. Never weaken or delete a test to get green.

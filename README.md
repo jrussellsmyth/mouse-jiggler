@@ -14,6 +14,15 @@ A USB-HID Mouse Jiggler firmware for **Waveshare RP2040-Zero** and **nice!nano (
 
 ---
 
+## Download
+
+Prebuilt firmware and installers are attached to each [GitHub release](https://github.com/jrussellsmyth/mouse-jiggler/releases):
+
+- `mouse-jiggler-rp2040-<version>.uf2` for the Waveshare RP2040-Zero and `mouse-jiggler-nrf52840-<version>.uf2` for the nice!nano. See [Flashing](#3-flashing).
+- **Config app:** `.dmg` (macOS, Apple silicon and Intel), setup `.exe` (Windows), `.deb` and `.AppImage` (Linux).
+
+The installers are not code-signed yet. On macOS right-click the app and choose Open; on Windows choose "More info", then "Run anyway" in SmartScreen. Check downloads against `SHA256SUMS`.
+
 ## Workspace Structure
 
 - `crates/common`: `no_std`-compatible shared protocol, commands, and serial framing.
@@ -104,3 +113,27 @@ cargo run --package desktop-gui --release
 - **Safe Configuration Mode**: Once connected to the GUI, the RP2040 firmware detects the configuration session and **keeps mouse jiggling paused** so you can comfortably move your mouse and configure options without interference. If the app disconnects or closes, the jiggler resumes normal operation automatically.
 - **10-Second Test Button**: Click **"Test Jiggle (10s Demo)"** to temporarily run your selected motion settings for 10 seconds to preview the behavior before saving.
 - **Apply & Save**: Click **Apply Settings** to send updated period/scale/mode, or **Save To Flash** to store them permanently.
+
+## Releasing
+
+CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests, both firmware builds and a GUI build on macOS, Windows and Linux for every pull request and push to `main`.
+
+To publish a release:
+
+1. Bump `version` under `[workspace.package]` in `Cargo.toml` and merge it to `main`.
+2. Tag the merge commit and push the tag:
+   ```bash
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+`.github/workflows/release.yml` verifies the tag matches `Cargo.toml`, runs the tests, builds both UF2s and the installers, and creates the release with `SHA256SUMS`. Tags with a suffix (`v0.2.0-rc1`) are marked as pre-releases.
+
+To build an installer locally (needs `cargo install cargo-packager --locked`):
+
+```bash
+cd crates/desktop-gui
+cargo packager --release --formats dmg   # or nsis (Windows), deb,appimage (Linux)
+```
+
+Output goes to `dist/` (gitignored).

@@ -1,0 +1,170 @@
+name: Release
+
+# Publishes a GitHub release when a version tag is pushed:
+#   git tag v0.2.0 && git push origin v0.2.0
+# The tag must match [workspace.package].version in Cargo.toml.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          crate_version=$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version/{gsub(/[" ]/,"",$3); print $3; exit}' Cargo.toml)
+          tag_version="${TAG#v}"
+          echo "Cargo.toml version: $crate_version, tag version: $tag_version"
+          if [ "$crate_version" != "$tag_version" ]; then
+            echo "::error::Tag $TAG does not match [workspace.package].version ($crate_version)"
+            exit 1
+          fi
+          echo "version=$tag_version" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: tests before release
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --workspace --locked
+
+  firmware:
+    name: firmware UF2s
+    needs: verify-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build both firmwares (also checks the nRF image fits)
+        run: cargo xtask build-all
+      - name: Convert to UF2
+        env:
+          VERSION: ${{ needs.verify-version.outputs.version }}
+        run: |
+          cargo install elf2uf2-rs --locked
+          cargo xtask flash-nrf
+          mkdir -p dist
+          elf2uf2-rs target/thumbv6m-none-eabi/release/firmware-rp2040 "dist/mouse-jiggler-rp2040-${VERSION}.uf2"
+          cp target/thumbv7em-none-eabihf/release/firmware-nrf52840.uf2 "dist/mouse-jiggler-nrf52840-${VERSION}.uf2"
+          ls -la dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: firmware
+          path: dist/*.uf2
+          if-no-files-found: error
+
+  gui:
+    name: installer (${{ matrix.name }})
+    needs: verify-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            formats: dmg
+            glob: dist/*.dmg
+          - name: macos-x86_64
+            os: macos-15-intel
+            formats: dmg
+            glob: dist/*.dmg
+          - name: windows-x86_64
+            os: windows-latest
+            formats: nsis
+            glob: dist/*.exe
+          - name: linux-x86_64
+            os: ubuntu-latest
+            formats: deb,appimage
+            glob: |
+              dist/*.deb
+              dist/*.AppImage
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo install cargo-packager --locked
+      - name: Package
+        working-directory: crates/desktop-gui
+        shell: bash
+        env:
+          # linuxdeploy (AppImage) needs FUSE otherwise; extract-and-run avoids it on runners.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager --release --formats "${{ matrix.formats }}"
+      - run: ls -la dist
+        shell: bash
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-${{ matrix.name }}
+          path: ${{ matrix.glob }}
+          if-no-files-found: error
+
+  publish:
+    needs: [verify-version, check, firmware, gui]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: |
+          ls -la
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'EOF'
+          ## Downloads
+
+          - **Firmware:** `mouse-jiggler-rp2040-*.uf2` for the Waveshare RP2040-Zero, `mouse-jiggler-nrf52840-*.uf2` for the nice!nano. Put the board in its bootloader and copy the file onto the drive that appears.
+          - **Config app:** a macOS `.dmg` (Apple silicon and Intel builds), a Windows setup `.exe`, and a Linux `.deb` and `.AppImage`.
+
+          ## Unsigned installers
+
+          The installers are not code-signed yet, so the first launch shows a warning:
+          - **macOS:** right-click the app, choose Open, then confirm. Or run `xattr -dr com.apple.quarantine "/Applications/Mouse Jiggler Config.app"`.
+          - **Windows:** in the SmartScreen dialog choose "More info", then "Run anyway".
+
+          Verify downloads with `SHA256SUMS`.
+
+          EOF
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --notes-file notes.md \
+            --generate-notes \
+            --verify-tag \
+            $prerelease

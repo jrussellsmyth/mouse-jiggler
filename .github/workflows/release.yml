@@ -126,6 +126,9 @@ jobs:
           # linuxdeploy (AppImage) needs FUSE otherwise; extract-and-run avoids it on runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: cargo packager --release --formats "${{ matrix.formats }}"
+      - name: Verify the macOS app signature
+        if: runner.os == 'macOS'
+        run: codesign --verify --deep --strict --verbose=2 "dist/Mouse Jiggler Config.app"
       - run: ls -la dist
         shell: bash
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -161,7 +164,7 @@ jobs:
           ## Unsigned installers
 
           The installers are not code-signed yet, so the first launch shows a warning:
-          - **macOS:** right-click the app, choose Open, then confirm. Or run `xattr -dr com.apple.quarantine "/Applications/Mouse Jiggler Config.app"`.
+          - **macOS:** try to open the app once, then choose **Open Anyway** under System Settings > Privacy & Security. Or run `xattr -dr com.apple.quarantine "/Applications/Mouse Jiggler Config.app"`.
           - **Windows:** in the SmartScreen dialog choose "More info", then "Run anyway".
 
           Verify downloads with `SHA256SUMS`.

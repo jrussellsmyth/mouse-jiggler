@@ -21,7 +21,7 @@ Prebuilt firmware and installers are attached to each [GitHub release](https://g
 - `mouse-jiggler-rp2040-<version>.uf2` for the Waveshare RP2040-Zero and `mouse-jiggler-nrf52840-<version>.uf2` for the nice!nano. See [Flashing](#3-flashing).
 - **Config app:** `.dmg` (macOS, Apple silicon and Intel), setup `.exe` (Windows), `.deb` and `.AppImage` (Linux).
 
-The installers are not code-signed yet. On macOS right-click the app and choose Open; on Windows choose "More info", then "Run anyway" in SmartScreen. Check downloads against `SHA256SUMS`.
+The installers are not code-signed yet. On macOS try to open the app once, then choose **Open Anyway** under System Settings > Privacy & Security; on Windows choose "More info", then "Run anyway" in SmartScreen. Check downloads against `SHA256SUMS`.
 
 ## Workspace Structure
 

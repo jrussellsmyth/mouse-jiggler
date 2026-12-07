@@ -41,3 +41,8 @@ icons = [
     "assets/icon.icns",
     "assets/icon.ico",
 ]
+
+# Ad-hoc sign the whole .app (no certificate needed). Without this only the
+# executable carries the linker's signature and macOS rejects a download as damaged.
+[package.metadata.packager.macos]
+signing-identity = "-"

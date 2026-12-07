@@ -59,7 +59,7 @@ jobs:
         env:
           VERSION: ${{ needs.verify-version.outputs.version }}
         run: |
-          cargo install elf2uf2-rs --locked
+          cargo install elf2uf2-rs --version 2.2.0 --locked
           cargo xtask flash-nrf
           mkdir -p dist
           elf2uf2-rs target/thumbv6m-none-eabi/release/firmware-rp2040 "dist/mouse-jiggler-rp2040-${VERSION}.uf2"
@@ -105,7 +105,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - run: cargo install cargo-packager --locked
+      - run: cargo install cargo-packager --version 0.11.8 --locked
       - name: Package
         working-directory: crates/desktop-gui
         shell: bash

@@ -120,7 +120,7 @@ CI (`.github/workflows/ci.yml`) runs fmt, clippy, tests, both firmware builds an
 
 To publish a release:
 
-1. Bump `version` under `[workspace.package]` in `Cargo.toml` and merge it to `main`.
+1. Bump `version` under `[workspace.package]` in `Cargo.toml`, run `cargo update --workspace` to refresh `Cargo.lock`, and commit both files. Merge the change to `main`.
 2. Tag the merge commit and push the tag:
    ```bash
    git tag v0.2.0
@@ -129,7 +129,7 @@ To publish a release:
 
 `.github/workflows/release.yml` verifies the tag matches `Cargo.toml`, runs the tests, builds both UF2s and the installers, and creates the release with `SHA256SUMS`. Tags with a suffix (`v0.2.0-rc1`) are marked as pre-releases.
 
-To build an installer locally (needs `cargo install cargo-packager --locked`):
+To build an installer locally (needs `cargo install cargo-packager --version 0.11.8 --locked`):
 
 ```bash
 cd crates/desktop-gui

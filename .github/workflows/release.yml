@@ -53,6 +53,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install libudev (needed to compile elf2uf2-rs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev
       - name: Build both firmwares (also checks the nRF image fits)
         run: cargo xtask build-all
       - name: Convert to UF2
@@ -76,7 +80,7 @@ jobs:
     needs: verify-version
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - name: macos-arm64
@@ -106,6 +110,15 @@ jobs:
           sudo apt-get install -y libudev-dev libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo install cargo-packager --version 0.11.8 --locked
+      # cargo-packager 0.11.8 saves AppRun as 0764, which appimagetool rejects.
+      # It skips the download when the file exists, so place it with 0755 first.
+      - name: Pre-seed AppRun
+        if: runner.os == 'Linux'
+        run: |
+          dir="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 0755 "$dir/AppRun-x86_64"
       - name: Package
         working-directory: crates/desktop-gui
         shell: bash

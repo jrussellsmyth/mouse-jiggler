@@ -386,7 +386,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "heapless 0.8.0",
  "serde",
@@ -622,7 +622,7 @@ checksum = "80a4af69c60438a1a82af89d362f4729fd38db7b73f305a237636fad31ceb2bf"
 
 [[package]]
 name = "desktop-gui"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "anyhow",
  "common",
@@ -1255,7 +1255,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "firmware-core"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "common",
  "critical-section",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "firmware-nrf52840"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "common",
  "cortex-m",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "firmware-rp2040"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "common",
  "cortex-m",
@@ -4386,7 +4386,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.0-rc2"
 dependencies = [
  "anyhow",
  "object",

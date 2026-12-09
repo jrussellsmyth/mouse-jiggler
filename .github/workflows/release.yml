@@ -85,11 +85,13 @@ jobs:
         include:
           - name: macos-arm64
             os: macos-latest
-            formats: dmg
+            formats: app
+            dmg-arch: aarch64
             glob: dist/*.dmg
           - name: macos-x86_64
             os: macos-15-intel
-            formats: dmg
+            formats: app
+            dmg-arch: x64
             glob: dist/*.dmg
           - name: windows-x86_64
             os: windows-latest
@@ -126,6 +128,25 @@ jobs:
           # linuxdeploy (AppImage) needs FUSE otherwise; extract-and-run avoids it on runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: cargo packager --release --formats "${{ matrix.formats }}"
+      - name: Build the macOS disk image
+        if: runner.os == 'macOS'
+        # Made here, not by cargo-packager: it would ad-hoc sign the dmg too, and a signed
+        # but un-notarized dmg makes Gatekeeper block the download itself (as well as the app).
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          stage="$(mktemp -d)"
+          cp -R "dist/Mouse Jiggler Config.app" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -quiet -volname "Mouse Jiggler Config" -srcfolder "$stage" -format UDZO \
+            "dist/Mouse Jiggler Config_${ver}_${{ matrix.dmg-arch }}.dmg"
+      - name: Verify the macOS app signature
+        if: runner.os == 'macOS'
+        # The dmg format removes the loose .app, so check the copy users download.
+        run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*.dmg
+          trap 'hdiutil detach "$mnt"' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mnt/Mouse Jiggler Config.app"
       - run: ls -la dist
         shell: bash
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -161,7 +182,7 @@ jobs:
           ## Unsigned installers
 
           The installers are not code-signed yet, so the first launch shows a warning:
-          - **macOS:** right-click the app, choose Open, then confirm. Or run `xattr -dr com.apple.quarantine "/Applications/Mouse Jiggler Config.app"`.
+          - **macOS:** try to open the app once, then choose **Open Anyway** under System Settings > Privacy & Security. Or run `xattr -dr com.apple.quarantine "/Applications/Mouse Jiggler Config.app"`.
           - **Windows:** in the SmartScreen dialog choose "More info", then "Run anyway".
 
           Verify downloads with `SHA256SUMS`.

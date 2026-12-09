@@ -85,11 +85,13 @@ jobs:
         include:
           - name: macos-arm64
             os: macos-latest
-            formats: dmg
+            formats: app
+            dmg-arch: aarch64
             glob: dist/*.dmg
           - name: macos-x86_64
             os: macos-15-intel
-            formats: dmg
+            formats: app
+            dmg-arch: x64
             glob: dist/*.dmg
           - name: windows-x86_64
             os: windows-latest
@@ -126,11 +128,17 @@ jobs:
           # linuxdeploy (AppImage) needs FUSE otherwise; extract-and-run avoids it on runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: cargo packager --release --formats "${{ matrix.formats }}"
-      - name: Remove the disk image signature
+      - name: Build the macOS disk image
         if: runner.os == 'macOS'
-        # Only the app inside needs the ad-hoc signature. A signed but un-notarized
-        # dmg makes Gatekeeper block the download itself, in addition to the app.
-        run: codesign --remove-signature dist/*.dmg
+        # Made here, not by cargo-packager: it would ad-hoc sign the dmg too, and a signed
+        # but un-notarized dmg makes Gatekeeper block the download itself (as well as the app).
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          stage="$(mktemp -d)"
+          cp -R "dist/Mouse Jiggler Config.app" "$stage/"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -quiet -volname "Mouse Jiggler Config" -srcfolder "$stage" -format UDZO \
+            "dist/Mouse Jiggler Config_${ver}_${{ matrix.dmg-arch }}.dmg"
       - name: Verify the macOS app signature
         if: runner.os == 'macOS'
         # The dmg format removes the loose .app, so check the copy users download.

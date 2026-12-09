@@ -128,7 +128,12 @@ jobs:
         run: cargo packager --release --formats "${{ matrix.formats }}"
       - name: Verify the macOS app signature
         if: runner.os == 'macOS'
-        run: codesign --verify --deep --strict --verbose=2 "dist/Mouse Jiggler Config.app"
+        # The dmg format removes the loose .app, so check the copy users download.
+        run: |
+          mnt="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*.dmg
+          trap 'hdiutil detach "$mnt"' EXIT
+          codesign --verify --deep --strict --verbose=2 "$mnt/Mouse Jiggler Config.app"
       - run: ls -la dist
         shell: bash
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

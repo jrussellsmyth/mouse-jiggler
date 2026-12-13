@@ -138,246 +138,265 @@ impl eframe::App for JigglerApp {
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Mouse Jiggler Controller");
-            ui.add_space(8.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.heading("Mouse Jiggler Controller");
+                    ui.add_space(8.0);
 
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Serial Port:");
-                    let current_display = self
-                        .available_ports
-                        .iter()
-                        .find(|p| p.port_name == self.selected_port)
-                        .map(|p| p.display_name.as_str())
-                        .unwrap_or(self.selected_port.as_str());
+                    ui.group(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Serial Port:");
+                            let current_display = self
+                                .available_ports
+                                .iter()
+                                .find(|p| p.port_name == self.selected_port)
+                                .map(|p| p.display_name.as_str())
+                                .unwrap_or(self.selected_port.as_str());
 
-                    egui::ComboBox::from_label("")
-                        .selected_text(current_display)
-                        .show_ui(ui, |ui| {
-                            for port in &self.available_ports {
-                                ui.selectable_value(
-                                    &mut self.selected_port,
-                                    port.port_name.clone(),
-                                    &port.display_name,
-                                );
+                            let combo_width = (ui.available_width() - 200.0).clamp(120.0, 260.0);
+                            egui::ComboBox::from_id_salt("serial_port")
+                                .width(combo_width)
+                                .truncate()
+                                .selected_text(current_display)
+                                .show_ui(ui, |ui| {
+                                    for port in &self.available_ports {
+                                        ui.selectable_value(
+                                            &mut self.selected_port,
+                                            port.port_name.clone(),
+                                            &port.display_name,
+                                        );
+                                    }
+                                });
+
+                            if ui.button("Refresh").clicked() {
+                                self.available_ports = SerialClient::list_ports();
+                                if !self
+                                    .available_ports
+                                    .iter()
+                                    .any(|p| p.port_name == self.selected_port)
+                                {
+                                    self.selected_port = self
+                                        .available_ports
+                                        .iter()
+                                        .find(|p| p.is_jiggler)
+                                        .or_else(|| self.available_ports.first())
+                                        .map(|p| p.port_name.clone())
+                                        .unwrap_or_default();
+                                }
+                            }
+
+                            if self.connected_port.is_none() {
+                                if ui.button("Connect").clicked() && !self.selected_port.is_empty()
+                                {
+                                    self.manual_disconnect = false;
+                                    match self.client.connect(&self.selected_port) {
+                                        Ok(rx) => {
+                                            self.event_rx = Some(rx);
+                                            self.status_message =
+                                                format!("Connecting to {}...", self.selected_port);
+                                        }
+                                        Err(e) => {
+                                            self.status_message = format!("Connect failed: {}", e);
+                                        }
+                                    }
+                                }
+                            } else if ui.button("Disconnect").clicked() {
+                                self.manual_disconnect = true;
+                                self.client.disconnect();
+                                self.connected_port = None;
+                                self.device_verified = false;
+                                self.event_rx = None;
+                                self.has_synced_initial_config = false;
+                                self.status_message = "Disconnected".into();
+                            }
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    ui.group(|ui| {
+                        ui.label("Configuration");
+                        ui.separator();
+
+                        ui.checkbox(&mut self.config.enabled, "Enable Mouse Jiggling");
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Movement Mode:");
+                            ui.selectable_value(
+                                &mut self.config.mode,
+                                JiggleMode::Random,
+                                "Random",
+                            );
+                            ui.selectable_value(
+                                &mut self.config.mode,
+                                JiggleMode::GentleNudge,
+                                "Gentle Nudge",
+                            );
+                            ui.selectable_value(
+                                &mut self.config.mode,
+                                JiggleMode::Circle,
+                                "Circle",
+                            );
+                        });
+
+                        let full_slider_width = (ui.available_width() - 65.0).max(160.0);
+                        ui.spacing_mut().slider_width = full_slider_width;
+
+                        ui.add_space(4.0);
+                        ui.label(format!(
+                            "Interval: {} ms (Frequency: {:.1} Hz)",
+                            self.config.period_ms,
+                            1000.0 / self.config.period_ms.max(1) as f32
+                        ));
+                        ui.add(egui::Slider::new(&mut self.config.period_ms, 100..=10_000));
+
+                        match self.config.mode {
+                            JiggleMode::Random => {
+                                ui.add_space(4.0);
+                                ui.label(format!("Displacement: {} px", self.config.scale_px));
+                                ui.add(egui::Slider::new(&mut self.config.scale_px, 1..=400));
+
+                                ui.add_space(6.0);
+                                ui.checkbox(&mut self.config.return_to_home, "Return to Home");
+
+                                if self.config.return_to_home {
+                                    ui.add_space(4.0);
+                                    ui.label(format!(
+                                        "Return to Home Period: {} s",
+                                        self.config.rth_period_secs
+                                    ));
+                                    ui.add(egui::Slider::new(
+                                        &mut self.config.rth_period_secs,
+                                        1..=300,
+                                    ));
+
+                                    ui.add_space(4.0);
+                                    ui.checkbox(&mut self.config.click_home, "Click Home");
+                                }
+                            }
+                            JiggleMode::Circle => {
+                                ui.add_space(4.0);
+                                ui.label(format!("Diameter: {} px", self.config.scale_px));
+                                ui.add(egui::Slider::new(&mut self.config.scale_px, 1..=400));
+
+                                ui.add_space(6.0);
+                                ui.checkbox(&mut self.config.click_home, "Click Home");
+                            }
+                            JiggleMode::GentleNudge => {
+                                // Scale slider and label hidden in Gentle Nudge mode
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let is_connected = self.connected_port.is_some();
+
+                            if ui
+                                .add_enabled(is_connected, egui::Button::new("Apply Settings"))
+                                .clicked()
+                            {
+                                let _ = self.client.send_command(Command::SetConfig(self.config));
+                                self.action_feedback = Some((
+                                    "Settings applied to device RAM".into(),
+                                    std::time::Instant::now(),
+                                ));
+                            }
+
+                            if ui
+                                .add_enabled(is_connected, egui::Button::new("Save To Flash"))
+                                .clicked()
+                            {
+                                // Ensure current GUI settings are applied before committing to flash
+                                let _ = self.client.send_command(Command::SetConfig(self.config));
+                                let _ = self.client.send_command(Command::SaveConfig);
+                                self.action_feedback = Some((
+                                    "Settings applied and saved to Flash!".into(),
+                                    std::time::Instant::now(),
+                                ));
+                            }
+
+                            if ui
+                                .add_enabled(is_connected, egui::Button::new("Read Device Status"))
+                                .clicked()
+                            {
+                                self.has_synced_initial_config = false;
+                                let _ = self.client.send_command(Command::GetStatus);
+                                self.action_feedback = Some((
+                                    "Reloaded active settings from device".into(),
+                                    std::time::Instant::now(),
+                                ));
                             }
                         });
 
-                    if ui.button("Refresh").clicked() {
-                        self.available_ports = SerialClient::list_ports();
-                        if !self
-                            .available_ports
-                            .iter()
-                            .any(|p| p.port_name == self.selected_port)
-                        {
-                            self.selected_port = self
-                                .available_ports
-                                .iter()
-                                .find(|p| p.is_jiggler)
-                                .or_else(|| self.available_ports.first())
-                                .map(|p| p.port_name.clone())
-                                .unwrap_or_default();
-                        }
-                    }
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let is_connected = self.connected_port.is_some();
 
-                    if self.connected_port.is_none() {
-                        if ui.button("Connect").clicked() && !self.selected_port.is_empty() {
-                            self.manual_disconnect = false;
-                            match self.client.connect(&self.selected_port) {
-                                Ok(rx) => {
-                                    self.event_rx = Some(rx);
-                                    self.status_message =
-                                        format!("Connecting to {}...", self.selected_port);
-                                }
-                                Err(e) => {
-                                    self.status_message = format!("Connect failed: {}", e);
-                                }
+                            let test_btn_text = if self.device_testing {
+                                "Testing Sequence Running..."
+                            } else {
+                                "Test Jiggle (10s Demo)"
+                            };
+
+                            if ui
+                                .add_enabled(
+                                    is_connected && !self.device_testing,
+                                    egui::Button::new(test_btn_text),
+                                )
+                                .clicked()
+                            {
+                                let _ = self.client.send_command(Command::SetConfig(self.config));
+                                let _ = self
+                                    .client
+                                    .send_command(Command::StartTest { duration_secs: 10 });
+                                self.device_testing = true;
+                                self.action_feedback = Some((
+                                    "Running 10-second test jiggle sequence...".into(),
+                                    std::time::Instant::now(),
+                                ));
                             }
+                        });
+                    });
+
+                    ui.add_space(8.0);
+
+                    ui.group(|ui| {
+                        ui.label("Device Statistics & State");
+                        ui.separator();
+                        let state_str = if self.connected_port.is_none() {
+                            "Disconnected (Auto-jiggling when plugged into USB)"
+                        } else if !self.device_verified {
+                            "Connected (Verifying device identity...)"
+                        } else if self.device_testing {
+                            "TESTING SEQUENCE ACTIVE (10s)"
+                        } else if self.device_paused {
+                            "PAUSED (Configuration session active - Verified)"
+                        } else {
+                            "Active"
+                        };
+                        ui.label(format!("Device State: {}", state_str));
+                        ui.label(format!("Total Jiggles Sent: {}", self.jiggles));
+                        ui.label(format!(
+                            "Device Uptime: {}s ({:.1} min)",
+                            self.uptime_secs,
+                            self.uptime_secs as f32 / 60.0
+                        ));
+                    });
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    let displayed_status = if let Some((ref msg, ts)) = self.action_feedback {
+                        if ts.elapsed() < std::time::Duration::from_secs(4) {
+                            format!("{} | {}", msg, self.status_message)
+                        } else {
+                            self.status_message.clone()
                         }
-                    } else if ui.button("Disconnect").clicked() {
-                        self.manual_disconnect = true;
-                        self.client.disconnect();
-                        self.connected_port = None;
-                        self.device_verified = false;
-                        self.event_rx = None;
-                        self.has_synced_initial_config = false;
-                        self.status_message = "Disconnected".into();
-                    }
-                });
-            });
-
-            ui.add_space(8.0);
-
-            ui.group(|ui| {
-                ui.label("Configuration");
-                ui.separator();
-
-                ui.checkbox(&mut self.config.enabled, "Enable Mouse Jiggling");
-
-                ui.horizontal(|ui| {
-                    ui.label("Movement Mode:");
-                    ui.selectable_value(&mut self.config.mode, JiggleMode::Random, "Random");
-                    ui.selectable_value(
-                        &mut self.config.mode,
-                        JiggleMode::GentleNudge,
-                        "Gentle Nudge",
-                    );
-                    ui.selectable_value(&mut self.config.mode, JiggleMode::Circle, "Circle");
-                });
-
-                let full_slider_width = (ui.available_width() - 65.0).max(160.0);
-                ui.spacing_mut().slider_width = full_slider_width;
-
-                ui.add_space(4.0);
-                ui.label(format!(
-                    "Interval: {} ms (Frequency: {:.1} Hz)",
-                    self.config.period_ms,
-                    1000.0 / self.config.period_ms.max(1) as f32
-                ));
-                ui.add(egui::Slider::new(&mut self.config.period_ms, 100..=10_000));
-
-                match self.config.mode {
-                    JiggleMode::Random => {
-                        ui.add_space(4.0);
-                        ui.label(format!("Displacement: {} px", self.config.scale_px));
-                        ui.add(egui::Slider::new(&mut self.config.scale_px, 1..=400));
-
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut self.config.return_to_home, "Return to Home");
-
-                        if self.config.return_to_home {
-                            ui.add_space(4.0);
-                            ui.label(format!(
-                                "Return to Home Period: {} s",
-                                self.config.rth_period_secs
-                            ));
-                            ui.add(egui::Slider::new(&mut self.config.rth_period_secs, 1..=300));
-
-                            ui.add_space(4.0);
-                            ui.checkbox(&mut self.config.click_home, "Click Home");
-                        }
-                    }
-                    JiggleMode::Circle => {
-                        ui.add_space(4.0);
-                        ui.label(format!("Diameter: {} px", self.config.scale_px));
-                        ui.add(egui::Slider::new(&mut self.config.scale_px, 1..=400));
-
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut self.config.click_home, "Click Home");
-                    }
-                    JiggleMode::GentleNudge => {
-                        // Scale slider and label hidden in Gentle Nudge mode
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let is_connected = self.connected_port.is_some();
-
-                    if ui
-                        .add_enabled(is_connected, egui::Button::new("Apply Settings"))
-                        .clicked()
-                    {
-                        let _ = self.client.send_command(Command::SetConfig(self.config));
-                        self.action_feedback = Some((
-                            "Settings applied to device RAM".into(),
-                            std::time::Instant::now(),
-                        ));
-                    }
-
-                    if ui
-                        .add_enabled(is_connected, egui::Button::new("Save To Flash"))
-                        .clicked()
-                    {
-                        // Ensure current GUI settings are applied before committing to flash
-                        let _ = self.client.send_command(Command::SetConfig(self.config));
-                        let _ = self.client.send_command(Command::SaveConfig);
-                        self.action_feedback = Some((
-                            "Settings applied and saved to Flash!".into(),
-                            std::time::Instant::now(),
-                        ));
-                    }
-
-                    if ui
-                        .add_enabled(is_connected, egui::Button::new("Read Device Status"))
-                        .clicked()
-                    {
-                        self.has_synced_initial_config = false;
-                        let _ = self.client.send_command(Command::GetStatus);
-                        self.action_feedback = Some((
-                            "Reloaded active settings from device".into(),
-                            std::time::Instant::now(),
-                        ));
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let is_connected = self.connected_port.is_some();
-
-                    let test_btn_text = if self.device_testing {
-                        "Testing Sequence Running..."
                     } else {
-                        "Test Jiggle (10s Demo)"
+                        self.status_message.clone()
                     };
-
-                    if ui
-                        .add_enabled(
-                            is_connected && !self.device_testing,
-                            egui::Button::new(test_btn_text),
-                        )
-                        .clicked()
-                    {
-                        let _ = self.client.send_command(Command::SetConfig(self.config));
-                        let _ = self
-                            .client
-                            .send_command(Command::StartTest { duration_secs: 10 });
-                        self.device_testing = true;
-                        self.action_feedback = Some((
-                            "Running 10-second test jiggle sequence...".into(),
-                            std::time::Instant::now(),
-                        ));
-                    }
+                    ui.label(format!("Status: {}", displayed_status));
                 });
-            });
-
-            ui.add_space(8.0);
-
-            ui.group(|ui| {
-                ui.label("Device Statistics & State");
-                ui.separator();
-                let state_str = if self.connected_port.is_none() {
-                    "Disconnected (Auto-jiggling when plugged into USB)"
-                } else if !self.device_verified {
-                    "Connected (Verifying device identity...)"
-                } else if self.device_testing {
-                    "TESTING SEQUENCE ACTIVE (10s)"
-                } else if self.device_paused {
-                    "PAUSED (Configuration session active - Verified)"
-                } else {
-                    "Active"
-                };
-                ui.label(format!("Device State: {}", state_str));
-                ui.label(format!("Total Jiggles Sent: {}", self.jiggles));
-                ui.label(format!(
-                    "Device Uptime: {}s ({:.1} min)",
-                    self.uptime_secs,
-                    self.uptime_secs as f32 / 60.0
-                ));
-            });
-
-            ui.add_space(8.0);
-            ui.separator();
-            let displayed_status = if let Some((ref msg, ts)) = self.action_feedback {
-                if ts.elapsed() < std::time::Duration::from_secs(4) {
-                    format!("{} | {}", msg, self.status_message)
-                } else {
-                    self.status_message.clone()
-                }
-            } else {
-                self.status_message.clone()
-            };
-            ui.label(format!("Status: {}", displayed_status));
         });
 
         // Periodic heartbeat when connected to keep the device paused during config,
